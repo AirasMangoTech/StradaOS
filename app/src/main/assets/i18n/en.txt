@@ -2436,3 +2436,4 @@ Tócalo para cambiar entre nuestro mapa y la app, arrástralo para moverlo, déj
 Restablecer su lugar	Reset its position
 La app se abrió a pantalla completa. Ciérrala en Recientes y vuelve a intentarlo desde StradaOS	The app opened in full screen. Close it in Recents and try again from StradaOS
 Para poder moverla y esconderla, cierra la app del mapa en Recientes y ábrela otra vez desde StradaOS	To be able to move and hide it, close the map app in Recents and open it again from StradaOS
+Desde tu celular	From your phone

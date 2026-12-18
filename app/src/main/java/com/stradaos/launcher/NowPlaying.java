@@ -110,6 +110,38 @@ public class NowPlaying {
         // 2.49 (#128, #127): pantallas FYT (com.syu.bt): la canción del Bluetooth por com.syu.ms (ver FytBt)
         active = this;
         if (FytBt.check(ctx)) FytBt.start(ctx, new FytBt.Listener() { public void onFytBt() { handleFytBt(); } });
+        // Microntek MTCB/MTCC: el módulo no da la canción; se muestra una tarjeta estándar (ver Mtc)
+        if (Mtc.check(ctx)) Mtc.start(ctx, new Mtc.Listener() { public void onMtc(int bt, int av, String name) { handleMtc(bt, av, name); } });
+    }
+
+    // ── pantallas Microntek (android.microntek.mtcser) ──
+    private boolean mtcShown;
+    private String mtcName;
+
+    /** Celular conectado con audio A2DP → tarjeta «Audio Bluetooth» con el nombre del celular y carátula estándar. */
+    private void handleMtc(int bt, int av, String name) {
+        if (name != null) mtcName = name;
+        boolean on = bt > 0 && av > 0;
+        if (on) {
+            if (!mtcShown && (btTitle != null || btArtist != null)) return;   // ya hay canción real del Bluetooth
+            Track t = new Track();
+            t.origin = "bt";
+            t.source = "Bluetooth";
+            t.title = I18n.t("Audio Bluetooth");
+            t.artist = mtcName != null ? mtcName : I18n.t("Desde tu celular");
+            t.art = Mtc.art();
+            t.artSet = true;
+            mtcShown = true;
+            emit(t);
+        } else if (mtcShown) {
+            mtcShown = false;
+            Track t = new Track();
+            t.origin = "bt";
+            t.source = "Bluetooth";
+            t.clear = true;
+            t.playing = false;
+            emit(t);
+        }
     }
 
     /** 2.49: el NowPlaying que está escuchando (para FytMusicService). */
@@ -186,6 +218,7 @@ public class NowPlaying {
     public void stop() {
         if (active == this) active = null;
         FytBt.stop();
+        Mtc.stop();
         ui.removeCallbacks(twAsk);
         ui.removeCallbacks(twPause);
         if (registered) { try { ctx.unregisterReceiver(receiver); } catch (Throwable ignored) { } registered = false; }
@@ -275,6 +308,10 @@ public class NowPlaying {
     /** Avisos propios de la pantalla (Bluetooth Autochips y widget multimedia Clinkway). */
     private boolean handleVendor(String a, Bundle x) {
         if (Tw.SEND_ID3.equals(a)) return handleTw(x);
+        if (Mtc.REPORT.equals(a) && x != null && x.containsKey("connect_state")) {
+            handleMtc(Mtc.intOf(x.get("connect_state")), Mtc.intOf(x.get("connect_avstate")), null);
+            return true;
+        }
         if (Tw.BT_CONNECTED.equals(a)) {
             ui.postDelayed(new Runnable() { public void run() { Tw.ask(ctx); } }, 1500);
             return true;
