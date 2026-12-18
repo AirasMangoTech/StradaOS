@@ -118,6 +118,23 @@ public class NowPlaying {
     private boolean mtcShown;
     private String mtcName;
 
+    /** Vuelve a mostrar la tarjeta Bluetooth (p. ej. unos segundos después de pausar la app de música); la llama Main. */
+    void mtcCard() {
+        if (Mtc.audioConnected()) showMtcCard();
+    }
+
+    private void showMtcCard() {
+        Track t = new Track();
+        t.origin = "bt";
+        t.source = "Bluetooth";
+        t.title = I18n.t("Audio Bluetooth");
+        t.artist = mtcName != null ? mtcName : I18n.t("Desde tu celular");
+        t.art = Mtc.art();
+        t.artSet = true;
+        mtcShown = true;
+        emit(t);
+    }
+
     /** Celular conectado con audio A2DP → tarjeta «Audio Bluetooth» con el nombre del celular y carátula estándar. */
     private void handleMtc(int bt, int av, String name) {
         if (name != null) mtcName = name;
@@ -126,15 +143,7 @@ public class NowPlaying {
         boolean on = bt > 0 && av > 0;
         if (on) {
             if (!mtcShown && (btTitle != null || btArtist != null)) return;   // ya hay canción real del Bluetooth
-            Track t = new Track();
-            t.origin = "bt";
-            t.source = "Bluetooth";
-            t.title = I18n.t("Audio Bluetooth");
-            t.artist = mtcName != null ? mtcName : I18n.t("Desde tu celular");
-            t.art = Mtc.art();
-            t.artSet = true;
-            mtcShown = true;
-            emit(t);
+            showMtcCard();
         } else if (mtcShown) {
             mtcShown = false;
             Track t = new Track();

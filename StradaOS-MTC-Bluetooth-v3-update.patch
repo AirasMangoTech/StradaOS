@@ -1,0 +1,245 @@
+diff --git a/app/src/main/assets/i18n/en.txt b/app/src/main/assets/i18n/en.txt
+index 0e479b1..2a08c9e 100644
+--- a/app/src/main/assets/i18n/en.txt
++++ b/app/src/main/assets/i18n/en.txt
+@@ -2437,3 +2437,4 @@ Restablecer su lugar	Reset its position
+ La app se abrió a pantalla completa. Ciérrala en Recientes y vuelve a intentarlo desde StradaOS	The app opened in full screen. Close it in Recents and try again from StradaOS
+ Para poder moverla y esconderla, cierra la app del mapa en Recientes y ábrela otra vez desde StradaOS	To be able to move and hide it, close the map app in Recents and open it again from StradaOS
+ Desde tu celular	From your phone
++Elige tu app de música en Ajustes → Música	Choose your music app in Settings → Music
+diff --git a/app/src/main/java/com/stradaos/launcher/Main.java b/app/src/main/java/com/stradaos/launcher/Main.java
+index 8640ff5..165e076 100644
+--- a/app/src/main/java/com/stradaos/launcher/Main.java
++++ b/app/src/main/java/com/stradaos/launcher/Main.java
+@@ -4374,6 +4374,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         // deslizar sobre la tarjeta: ← siguiente canción, → anterior (como pasar páginas)
+         card.setOnTouchListener(new View.OnTouchListener() {
+@@ -5060,6 +5061,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         card.setOnTouchListener(new View.OnTouchListener() {
+             float x0, y0;
+@@ -5671,6 +5673,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         card.setOnTouchListener(new View.OnTouchListener() {
+             float x0t, y0t;
+@@ -6332,6 +6335,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         yy += ctlH + g;
+         // línea de tiempo con el minuto actual y la duración
+@@ -8183,6 +8187,7 @@ public class Main extends Activity {
+         next.setContentDescription(I18n.t("Siguiente"));
+         prev.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT));
+         float th = 30 * Math.max(1, FONT), ah = 26 * Math.max(1, FONT);
+         if (vertical) {
+@@ -9074,6 +9079,7 @@ public class Main extends Activity {
+         play.addView(playIc, plp);
+         prev.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT));
+         if (horiz) {
+             float bw = Math.min(w * 0.62f, w - 40), cy = hh / 2, big = 50;
+@@ -10045,6 +10051,7 @@ public class Main extends Activity {
+                 play.addView(playIc, plp);
+                 place(card, play, cx - 26, ctlY - 4, 52, 52);
+                 play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++                play.setOnLongClickListener(sourceSwitch);
+             } else if (k == 1 || k == 3) {
+                 FrameLayout b = faroIconBtn(k == 1 ? Faro.I_PREV : Faro.I_NEXT, 44, 22, 0);
+                 place(card, b, cx - 22, ctlY, 44, 44);
+@@ -10640,6 +10647,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         card.setOnTouchListener(new View.OnTouchListener() {
+             float x0t, y0t;
+@@ -11001,6 +11009,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         // deslizar sobre la tarjeta: ← siguiente canción, → anterior (igual que el reproductor de siempre)
+         card.setOnTouchListener(new View.OnTouchListener() {
+@@ -13454,7 +13463,70 @@ public class Main extends Activity {
+ 
+     // ───────────────────────── pista en reproducción ─────────────────────────
+ 
++    /**
++     * Microntek: dejar presionado ▶ cambia la fuente entre el Bluetooth del celular y la app de música elegida.
++     * Al Bluetooth: pausa la app, devuelve el canal de audio (net.easyconn.a2dp.acquire) y muestra la tarjeta.
++     * A la app: suelta el canal del Bluetooth (net.easyconn.a2dp.release) y le pide reproducir a la app.
++     * Sin celular conectado no hace nada (devuelve false y el toque sigue siendo normal).
++     */
++    private final View.OnLongClickListener sourceSwitch = new View.OnLongClickListener() {
++        public boolean onLongClick(View v) {
++            if (!Mtc.audioConnected()) return false;
++            if ("bt".equals(curOrigin)) {
++                try { sendBroadcast(new Intent("net.easyconn.a2dp.release")); } catch (Throwable ignored) { }
++                boolean ok = false;
++                try { ok = mediaWatcher != null && mediaWatcher.hasSession() && mediaWatcher.play(); } catch (Throwable ignored) { }
++                if (!ok) ok = playMusicApp();
++                if (!ok) {   // no hay app de música: se queda en Bluetooth
++                    try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
++                    toast("Elige tu app de música en Ajustes → Música");
++                    return true;
++                }
++                Toast.makeText(Main.this, "♫ " + I18n.t("App de música"), Toast.LENGTH_SHORT).show();
++            } else {
++                try { if (mediaWatcher != null) mediaWatcher.pause(); } catch (Throwable ignored) { }
++                try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
++                if (nowPlaying != null) nowPlaying.mtcCard();
++                Toast.makeText(Main.this, "ᛒ " + I18n.t("Audio Bluetooth"), Toast.LENGTH_SHORT).show();
++            }
++            h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);
++            return true;
++        }
++    };
++
++    /** Le pide reproducir a la app de música elegida (o la primera instalada) y la abre si en 2,5 s no suena. */
++    private boolean playMusicApp() {
++        String saved = prefs.getString("music_app", null);
++        ComponentName cn = saved != null ? ComponentName.unflattenFromString(saved) : null;
++        final String pkg = cn != null ? cn.getPackageName() : firstInstalled(MUSIC_PKGS);
++        if (pkg == null) return false;
++        long t = SystemClock.uptimeMillis();
++        for (int a : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
++            Intent i = new Intent(Intent.ACTION_MEDIA_BUTTON);
++            i.setPackage(pkg);
++            i.putExtra(Intent.EXTRA_KEY_EVENT, new KeyEvent(t, t, a, KeyEvent.KEYCODE_MEDIA_PLAY, 0));
++            try { sendBroadcast(i); } catch (Throwable ignored) { }
++        }
++        final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
++        h.postDelayed(new Runnable() { public void run() {
++            if (am.isMusicActive()) return;
++            if (!launchSaved("music_app")) launchPkg(pkg);
++        }}, 2500);
++        return true;
++    }
++
++    /** Microntek: unos segundos después de pausar la app de música, el reproductor vuelve a la tarjeta Bluetooth. */
++    private final Runnable mtcBack = new Runnable() { public void run() {
++        if (nowPlaying != null && Mtc.audioConnected()) nowPlaying.mtcCard();
++    }};
++
+     private void showTrack(NowPlaying.Track t) {
++        if (Mtc.present && !"bt".equals(t.origin)) {
++            // una app en pausa (o detenida) no le quita la tarjeta al Bluetooth conectado; solo entra si suena
++            if (!Boolean.TRUE.equals(t.playing) && "bt".equals(curOrigin) && Mtc.audioConnected()) return;
++            h.removeCallbacks(mtcBack);
++            if ((t.clear || Boolean.FALSE.equals(t.playing)) && Mtc.audioConnected()) h.postDelayed(mtcBack, 3000);
++        }
+         long now = SystemClock.elapsedRealtime();
+         if ("bt".equals(t.origin) && t.positionMs >= 0) { btPosMs = t.positionMs; btPosAt = now; }
+         // Pantalla HCN con una canción local sonando (issue #5): el celular conectado por Bluetooth manda su canción
+diff --git a/app/src/main/java/com/stradaos/launcher/MediaWatcher.java b/app/src/main/java/com/stradaos/launcher/MediaWatcher.java
+index b08541d..7f3d88b 100644
+--- a/app/src/main/java/com/stradaos/launcher/MediaWatcher.java
++++ b/app/src/main/java/com/stradaos/launcher/MediaWatcher.java
+@@ -190,6 +190,19 @@ public class MediaWatcher {
+         listener.onTrack(t);
+     }
+ 
++    /** Pausa / reproduce la app con sesión (cambio de fuente Bluetooth ⇄ app en las Microntek). */
++    public boolean pause() {
++        MediaController c = current;
++        if (c == null) return false;
++        try { c.getTransportControls().pause(); return true; } catch (Throwable e) { return false; }
++    }
++
++    public boolean play() {
++        MediaController c = current;
++        if (c == null) return false;
++        try { c.getTransportControls().play(); return true; } catch (Throwable e) { return false; }
++    }
++
+     /** Controles: 1 siguiente, -1 anterior, 0 play/pausa. Devuelve false si no hay sesión. */
+     public boolean command(int which) {
+         MediaController c = current;
+diff --git a/app/src/main/java/com/stradaos/launcher/Mtc.java b/app/src/main/java/com/stradaos/launcher/Mtc.java
+index b4f70b6..1a0fb6a 100644
+--- a/app/src/main/java/com/stradaos/launcher/Mtc.java
++++ b/app/src/main/java/com/stradaos/launcher/Mtc.java
+@@ -119,8 +119,13 @@ final class Mtc {
+         if (!present) return false;
+         String a = which > 0 ? "com.microntek.widget.next"
+                 : which < 0 ? "com.microntek.widget.btprev" : "com.microntek.widget.btplaypause";
+-        try { c.sendBroadcast(new Intent(a)); return true; }
+-        catch (Throwable e) { return false; }
++        try {
++            // Devuelve el canal de audio al Bluetooth (si otra app de música lo tomó): BTSerialService atiende
++            // net.easyconn.a2dp.acquire con av_channel_enter=gsm_bt, lo mismo que hace al reconectar el celular.
++            c.sendBroadcast(new Intent("net.easyconn.a2dp.acquire"));
++            c.sendBroadcast(new Intent(a));
++            return true;
++        } catch (Throwable e) { return false; }
+     }
+ 
+     /** Número del aviso (puede venir como int o byte). */
+diff --git a/app/src/main/java/com/stradaos/launcher/NowPlaying.java b/app/src/main/java/com/stradaos/launcher/NowPlaying.java
+index 6894749..fc1c753 100644
+--- a/app/src/main/java/com/stradaos/launcher/NowPlaying.java
++++ b/app/src/main/java/com/stradaos/launcher/NowPlaying.java
+@@ -118,6 +118,23 @@ public class NowPlaying {
+     private boolean mtcShown;
+     private String mtcName;
+ 
++    /** Vuelve a mostrar la tarjeta Bluetooth (p. ej. unos segundos después de pausar la app de música); la llama Main. */
++    void mtcCard() {
++        if (Mtc.audioConnected()) showMtcCard();
++    }
++
++    private void showMtcCard() {
++        Track t = new Track();
++        t.origin = "bt";
++        t.source = "Bluetooth";
++        t.title = I18n.t("Audio Bluetooth");
++        t.artist = mtcName != null ? mtcName : I18n.t("Desde tu celular");
++        t.art = Mtc.art();
++        t.artSet = true;
++        mtcShown = true;
++        emit(t);
++    }
++
+     /** Celular conectado con audio A2DP → tarjeta «Audio Bluetooth» con el nombre del celular y carátula estándar. */
+     private void handleMtc(int bt, int av, String name) {
+         if (name != null) mtcName = name;
+@@ -126,15 +143,7 @@ public class NowPlaying {
+         boolean on = bt > 0 && av > 0;
+         if (on) {
+             if (!mtcShown && (btTitle != null || btArtist != null)) return;   // ya hay canción real del Bluetooth
+-            Track t = new Track();
+-            t.origin = "bt";
+-            t.source = "Bluetooth";
+-            t.title = I18n.t("Audio Bluetooth");
+-            t.artist = mtcName != null ? mtcName : I18n.t("Desde tu celular");
+-            t.art = Mtc.art();
+-            t.artSet = true;
+-            mtcShown = true;
+-            emit(t);
++            showMtcCard();
+         } else if (mtcShown) {
+             mtcShown = false;
+             Track t = new Track();

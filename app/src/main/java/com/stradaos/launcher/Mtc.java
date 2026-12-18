@@ -119,8 +119,26 @@ final class Mtc {
         if (!present) return false;
         String a = which > 0 ? "com.microntek.widget.next"
                 : which < 0 ? "com.microntek.widget.btprev" : "com.microntek.widget.btplaypause";
-        try { c.sendBroadcast(new Intent(a)); return true; }
-        catch (Throwable e) { return false; }
+        try {
+            // Devuelve el canal de audio al Bluetooth (si otra app de música lo tomó): BTSerialService atiende
+            // net.easyconn.a2dp.acquire con av_channel_enter=gsm_bt, lo mismo que hace al reconectar el celular.
+            c.sendBroadcast(new Intent("net.easyconn.a2dp.acquire"));
+            c.sendBroadcast(new Intent(a));
+            return true;
+        } catch (Throwable e) { return false; }
+    }
+
+    /**
+     * Pausa / reproduce explícitos (no alternan): BTSerialService los atiende con su propio estado de reproducción, así
+     * que pausar con la música ya en pausa (o reproducir sonando) no hace nada.
+     */
+    static void pause(Context c) { send(c, "com.microntek.widget.btpause"); }
+
+    static void play(Context c) { send(c, "com.microntek.widget.btplay"); }
+
+    private static void send(Context c, String action) {
+        if (!present) return;
+        try { c.sendBroadcast(new Intent(action)); } catch (Throwable ignored) { }
     }
 
     /** Número del aviso (puede venir como int o byte). */

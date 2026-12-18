@@ -1,0 +1,67 @@
+diff --git a/app/src/main/java/com/stradaos/launcher/Main.java b/app/src/main/java/com/stradaos/launcher/Main.java
+index 165e076..9ed145d 100644
+--- a/app/src/main/java/com/stradaos/launcher/Main.java
++++ b/app/src/main/java/com/stradaos/launcher/Main.java
+@@ -13473,20 +13473,27 @@ public class Main extends Activity {
+         public boolean onLongClick(View v) {
+             if (!Mtc.audioConnected()) return false;
+             if ("bt".equals(curOrigin)) {
+-                try { sendBroadcast(new Intent("net.easyconn.a2dp.release")); } catch (Throwable ignored) { }
+-                boolean ok = false;
+-                try { ok = mediaWatcher != null && mediaWatcher.hasSession() && mediaWatcher.play(); } catch (Throwable ignored) { }
+-                if (!ok) ok = playMusicApp();
+-                if (!ok) {   // no hay app de música: se queda en Bluetooth
+-                    try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
+-                    toast("Elige tu app de música en Ajustes → Música");
+-                    return true;
+-                }
++                boolean hasApp = (mediaWatcher != null && mediaWatcher.hasSession())
++                        || prefs.getString("music_app", null) != null || firstInstalled(MUSIC_PKGS) != null;
++                if (!hasApp) { toast("Elige tu app de música en Ajustes → Música"); return true; }
++                // 1) pausa el celular: com.microntek.widget.btpause solo manda la pausa si el módulo cree que suena
++                Mtc.pause(Main.this);
++                // 2) medio segundo después suelta el canal del Bluetooth y arranca la app de música
++                h.postDelayed(new Runnable() { public void run() {
++                    try { sendBroadcast(new Intent("net.easyconn.a2dp.release")); } catch (Throwable ignored) { }
++                    boolean ok = false;
++                    try { ok = mediaWatcher != null && mediaWatcher.hasSession() && mediaWatcher.play(); } catch (Throwable ignored) { }
++                    if (!ok) playMusicApp();
++                }}, 500);
+                 Toast.makeText(Main.this, "♫ " + I18n.t("App de música"), Toast.LENGTH_SHORT).show();
+             } else {
++                // 1) pausa la app de música; 2) devuelve el canal al Bluetooth y le pide al celular seguir sonando
+                 try { if (mediaWatcher != null) mediaWatcher.pause(); } catch (Throwable ignored) { }
+-                try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
+-                if (nowPlaying != null) nowPlaying.mtcCard();
++                h.postDelayed(new Runnable() { public void run() {
++                    try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
++                    Mtc.play(Main.this);
++                    if (nowPlaying != null) nowPlaying.mtcCard();
++                }}, 500);
+                 Toast.makeText(Main.this, "ᛒ " + I18n.t("Audio Bluetooth"), Toast.LENGTH_SHORT).show();
+             }
+             h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);
+diff --git a/app/src/main/java/com/stradaos/launcher/Mtc.java b/app/src/main/java/com/stradaos/launcher/Mtc.java
+index 1a0fb6a..1949853 100644
+--- a/app/src/main/java/com/stradaos/launcher/Mtc.java
++++ b/app/src/main/java/com/stradaos/launcher/Mtc.java
+@@ -128,6 +128,19 @@ final class Mtc {
+         } catch (Throwable e) { return false; }
+     }
+ 
++    /**
++     * Pausa / reproduce explícitos (no alternan): BTSerialService los atiende con su propio estado de reproducción, así
++     * que pausar con la música ya en pausa (o reproducir sonando) no hace nada.
++     */
++    static void pause(Context c) { send(c, "com.microntek.widget.btpause"); }
++
++    static void play(Context c) { send(c, "com.microntek.widget.btplay"); }
++
++    private static void send(Context c, String action) {
++        if (!present) return;
++        try { c.sendBroadcast(new Intent(action)); } catch (Throwable ignored) { }
++    }
++
+     /** Número del aviso (puede venir como int o byte). */
+     static int intOf(Object o) {
+         return o instanceof Number ? ((Number) o).intValue() : -1;

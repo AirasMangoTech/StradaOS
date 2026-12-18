@@ -190,6 +190,19 @@ public class MediaWatcher {
         listener.onTrack(t);
     }
 
+    /** Pausa / reproduce la app con sesión (cambio de fuente Bluetooth ⇄ app en las Microntek). */
+    public boolean pause() {
+        MediaController c = current;
+        if (c == null) return false;
+        try { c.getTransportControls().pause(); return true; } catch (Throwable e) { return false; }
+    }
+
+    public boolean play() {
+        MediaController c = current;
+        if (c == null) return false;
+        try { c.getTransportControls().play(); return true; } catch (Throwable e) { return false; }
+    }
+
     /** Controles: 1 siguiente, -1 anterior, 0 play/pausa. Devuelve false si no hay sesión. */
     public boolean command(int which) {
         MediaController c = current;

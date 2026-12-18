@@ -4374,6 +4374,7 @@ public class Main extends Activity {
         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
         prev.setOnClickListener(goPrev);
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(goNext);
         // deslizar sobre la tarjeta: ← siguiente canción, → anterior (como pasar páginas)
         card.setOnTouchListener(new View.OnTouchListener() {
@@ -5060,6 +5061,7 @@ public class Main extends Activity {
         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
         prev.setOnClickListener(goPrev);
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(goNext);
         card.setOnTouchListener(new View.OnTouchListener() {
             float x0, y0;
@@ -5671,6 +5673,7 @@ public class Main extends Activity {
         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
         prev.setOnClickListener(goPrev);
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(goNext);
         card.setOnTouchListener(new View.OnTouchListener() {
             float x0t, y0t;
@@ -6332,6 +6335,7 @@ public class Main extends Activity {
         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
         prev.setOnClickListener(goPrev);
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(goNext);
         yy += ctlH + g;
         // línea de tiempo con el minuto actual y la duración
@@ -8183,6 +8187,7 @@ public class Main extends Activity {
         next.setContentDescription(I18n.t("Siguiente"));
         prev.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT));
         float th = 30 * Math.max(1, FONT), ah = 26 * Math.max(1, FONT);
         if (vertical) {
@@ -9074,6 +9079,7 @@ public class Main extends Activity {
         play.addView(playIc, plp);
         prev.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT));
         if (horiz) {
             float bw = Math.min(w * 0.62f, w - 40), cy = hh / 2, big = 50;
@@ -10045,6 +10051,7 @@ public class Main extends Activity {
                 play.addView(playIc, plp);
                 place(card, play, cx - 26, ctlY - 4, 52, 52);
                 play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+                play.setOnLongClickListener(sourceSwitch);
             } else if (k == 1 || k == 3) {
                 FrameLayout b = faroIconBtn(k == 1 ? Faro.I_PREV : Faro.I_NEXT, 44, 22, 0);
                 place(card, b, cx - 22, ctlY, 44, 44);
@@ -10640,6 +10647,7 @@ public class Main extends Activity {
         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
         prev.setOnClickListener(goPrev);
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(goNext);
         card.setOnTouchListener(new View.OnTouchListener() {
             float x0t, y0t;
@@ -11001,6 +11009,7 @@ public class Main extends Activity {
         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
         prev.setOnClickListener(goPrev);
         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        play.setOnLongClickListener(sourceSwitch);
         next.setOnClickListener(goNext);
         // deslizar sobre la tarjeta: ← siguiente canción, → anterior (igual que el reproductor de siempre)
         card.setOnTouchListener(new View.OnTouchListener() {
@@ -13454,7 +13463,77 @@ public class Main extends Activity {
 
     // ───────────────────────── pista en reproducción ─────────────────────────
 
+    /**
+     * Microntek: dejar presionado ▶ cambia la fuente entre el Bluetooth del celular y la app de música elegida.
+     * Al Bluetooth: pausa la app, devuelve el canal de audio (net.easyconn.a2dp.acquire) y muestra la tarjeta.
+     * A la app: suelta el canal del Bluetooth (net.easyconn.a2dp.release) y le pide reproducir a la app.
+     * Sin celular conectado no hace nada (devuelve false y el toque sigue siendo normal).
+     */
+    private final View.OnLongClickListener sourceSwitch = new View.OnLongClickListener() {
+        public boolean onLongClick(View v) {
+            if (!Mtc.audioConnected()) return false;
+            if ("bt".equals(curOrigin)) {
+                boolean hasApp = (mediaWatcher != null && mediaWatcher.hasSession())
+                        || prefs.getString("music_app", null) != null || firstInstalled(MUSIC_PKGS) != null;
+                if (!hasApp) { toast("Elige tu app de música en Ajustes → Música"); return true; }
+                // 1) pausa el celular: com.microntek.widget.btpause solo manda la pausa si el módulo cree que suena
+                Mtc.pause(Main.this);
+                // 2) medio segundo después suelta el canal del Bluetooth y arranca la app de música
+                h.postDelayed(new Runnable() { public void run() {
+                    try { sendBroadcast(new Intent("net.easyconn.a2dp.release")); } catch (Throwable ignored) { }
+                    boolean ok = false;
+                    try { ok = mediaWatcher != null && mediaWatcher.hasSession() && mediaWatcher.play(); } catch (Throwable ignored) { }
+                    if (!ok) playMusicApp();
+                }}, 500);
+                Toast.makeText(Main.this, "♫ " + I18n.t("App de música"), Toast.LENGTH_SHORT).show();
+            } else {
+                // 1) pausa la app de música; 2) devuelve el canal al Bluetooth y le pide al celular seguir sonando
+                try { if (mediaWatcher != null) mediaWatcher.pause(); } catch (Throwable ignored) { }
+                h.postDelayed(new Runnable() { public void run() {
+                    try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
+                    Mtc.play(Main.this);
+                    if (nowPlaying != null) nowPlaying.mtcCard();
+                }}, 500);
+                Toast.makeText(Main.this, "ᛒ " + I18n.t("Audio Bluetooth"), Toast.LENGTH_SHORT).show();
+            }
+            h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);
+            return true;
+        }
+    };
+
+    /** Le pide reproducir a la app de música elegida (o la primera instalada) y la abre si en 2,5 s no suena. */
+    private boolean playMusicApp() {
+        String saved = prefs.getString("music_app", null);
+        ComponentName cn = saved != null ? ComponentName.unflattenFromString(saved) : null;
+        final String pkg = cn != null ? cn.getPackageName() : firstInstalled(MUSIC_PKGS);
+        if (pkg == null) return false;
+        long t = SystemClock.uptimeMillis();
+        for (int a : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            Intent i = new Intent(Intent.ACTION_MEDIA_BUTTON);
+            i.setPackage(pkg);
+            i.putExtra(Intent.EXTRA_KEY_EVENT, new KeyEvent(t, t, a, KeyEvent.KEYCODE_MEDIA_PLAY, 0));
+            try { sendBroadcast(i); } catch (Throwable ignored) { }
+        }
+        final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        h.postDelayed(new Runnable() { public void run() {
+            if (am.isMusicActive()) return;
+            if (!launchSaved("music_app")) launchPkg(pkg);
+        }}, 2500);
+        return true;
+    }
+
+    /** Microntek: unos segundos después de pausar la app de música, el reproductor vuelve a la tarjeta Bluetooth. */
+    private final Runnable mtcBack = new Runnable() { public void run() {
+        if (nowPlaying != null && Mtc.audioConnected()) nowPlaying.mtcCard();
+    }};
+
     private void showTrack(NowPlaying.Track t) {
+        if (Mtc.present && !"bt".equals(t.origin)) {
+            // una app en pausa (o detenida) no le quita la tarjeta al Bluetooth conectado; solo entra si suena
+            if (!Boolean.TRUE.equals(t.playing) && "bt".equals(curOrigin) && Mtc.audioConnected()) return;
+            h.removeCallbacks(mtcBack);
+            if ((t.clear || Boolean.FALSE.equals(t.playing)) && Mtc.audioConnected()) h.postDelayed(mtcBack, 3000);
+        }
         long now = SystemClock.elapsedRealtime();
         if ("bt".equals(t.origin) && t.positionMs >= 0) { btPosMs = t.positionMs; btPosAt = now; }
         // Pantalla HCN con una canción local sonando (issue #5): el celular conectado por Bluetooth manda su canción
