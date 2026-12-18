@@ -1,0 +1,70 @@
+diff --git a/app/src/main/java/com/stradaos/launcher/Main.java b/app/src/main/java/com/stradaos/launcher/Main.java
+index ae39578..8640ff5 100644
+--- a/app/src/main/java/com/stradaos/launcher/Main.java
++++ b/app/src/main/java/com/stradaos/launcher/Main.java
+@@ -13333,6 +13333,10 @@ public class Main extends Activity {
+                 // 2.49 r3 (#127): música USB de las FYT (com.syu.music): sus propios comandos
+                 if (!done && "unit".equals(curOrigin) && NowPlaying.fytMusicAt > 0
+                         && SystemClock.elapsedRealtime() - NowPlaying.fytMusicAt < 60000) done = fytMusicCommand(which);
++                // Microntek MTCB/MTCC: con el celular conectado (audio A2DP) y sin música del equipo, los botones van al
++                // módulo Bluetooth por los avisos del widget de fábrica (no atiende las teclas multimedia de Android)
++                if (!done && Mtc.audioConnected() && !"unit".equals(curOrigin) && !"ms".equals(curOrigin))
++                    done = Mtc.command(Main.this, which);
+                 if (!done && which == 0) done = startMusicApp();
+                 if (!done && !sendBtCommand(code)) sendMediaKey(code);
+                 h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);
+diff --git a/app/src/main/java/com/stradaos/launcher/Mtc.java b/app/src/main/java/com/stradaos/launcher/Mtc.java
+index 7408434..b4f70b6 100644
+--- a/app/src/main/java/com/stradaos/launcher/Mtc.java
++++ b/app/src/main/java/com/stradaos/launcher/Mtc.java
+@@ -43,8 +43,9 @@ final class Mtc {
+ 
+     /** ¿Es una pantalla Microntek con su servicio Bluetooth? */
+     static boolean check(Context c) {
+-        try { c.getPackageManager().getPackageInfo(PKG, 0); return true; }
+-        catch (Throwable e) { return false; }
++        try { c.getPackageManager().getPackageInfo(PKG, 0); present = true; }
++        catch (Throwable e) { present = false; }
++        return present;
+     }
+ 
+     /** Se conecta al servicio de fábrica para leer el estado al arrancar (los avisos solo llegan al cambiar). */
+@@ -103,6 +104,25 @@ final class Mtc {
+         finally { r.recycle(); d.recycle(); }
+     }
+ 
++    /** Último estado conocido (aviso o servicio): celular conectado y audio A2DP conectado. */
++    static volatile int btState = -1, avState = -1;
++    static volatile boolean present;
++
++    static boolean audioConnected() { return present && btState > 0 && avState > 0; }
++
++    /**
++     * Play/pausa (0), siguiente (1) o anterior (-1) al módulo Bluetooth. Son los avisos del widget del launcher de
++     * fábrica: BTSerialService los escucha (receptor d) y los manda al módulo; no atiende las teclas multimedia de Android.
++     * Ojo: «siguiente» es com.microntek.widget.next (sin «bt»), así está en el servicio.
++     */
++    static boolean command(Context c, int which) {
++        if (!present) return false;
++        String a = which > 0 ? "com.microntek.widget.next"
++                : which < 0 ? "com.microntek.widget.btprev" : "com.microntek.widget.btplaypause";
++        try { c.sendBroadcast(new Intent(a)); return true; }
++        catch (Throwable e) { return false; }
++    }
++
+     /** Número del aviso (puede venir como int o byte). */
+     static int intOf(Object o) {
+         return o instanceof Number ? ((Number) o).intValue() : -1;
+diff --git a/app/src/main/java/com/stradaos/launcher/NowPlaying.java b/app/src/main/java/com/stradaos/launcher/NowPlaying.java
+index b5cd109..6894749 100644
+--- a/app/src/main/java/com/stradaos/launcher/NowPlaying.java
++++ b/app/src/main/java/com/stradaos/launcher/NowPlaying.java
+@@ -121,6 +121,8 @@ public class NowPlaying {
+     /** Celular conectado con audio A2DP → tarjeta «Audio Bluetooth» con el nombre del celular y carátula estándar. */
+     private void handleMtc(int bt, int av, String name) {
+         if (name != null) mtcName = name;
++        Mtc.btState = bt;
++        Mtc.avState = av;
+         boolean on = bt > 0 && av > 0;
+         if (on) {
+             if (!mtcShown && (btTitle != null || btArtist != null)) return;   // ya hay canción real del Bluetooth

@@ -121,6 +121,8 @@ public class NowPlaying {
     /** Celular conectado con audio A2DP → tarjeta «Audio Bluetooth» con el nombre del celular y carátula estándar. */
     private void handleMtc(int bt, int av, String name) {
         if (name != null) mtcName = name;
+        Mtc.btState = bt;
+        Mtc.avState = av;
         boolean on = bt > 0 && av > 0;
         if (on) {
             if (!mtcShown && (btTitle != null || btArtist != null)) return;   // ya hay canción real del Bluetooth

@@ -13333,6 +13333,10 @@ public class Main extends Activity {
                 // 2.49 r3 (#127): música USB de las FYT (com.syu.music): sus propios comandos
                 if (!done && "unit".equals(curOrigin) && NowPlaying.fytMusicAt > 0
                         && SystemClock.elapsedRealtime() - NowPlaying.fytMusicAt < 60000) done = fytMusicCommand(which);
+                // Microntek MTCB/MTCC: con el celular conectado (audio A2DP) y sin música del equipo, los botones van al
+                // módulo Bluetooth por los avisos del widget de fábrica (no atiende las teclas multimedia de Android)
+                if (!done && Mtc.audioConnected() && !"unit".equals(curOrigin) && !"ms".equals(curOrigin))
+                    done = Mtc.command(Main.this, which);
                 if (!done && which == 0) done = startMusicApp();
                 if (!done && !sendBtCommand(code)) sendMediaKey(code);
                 h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);

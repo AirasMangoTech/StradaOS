@@ -43,8 +43,9 @@ final class Mtc {
 
     /** ¿Es una pantalla Microntek con su servicio Bluetooth? */
     static boolean check(Context c) {
-        try { c.getPackageManager().getPackageInfo(PKG, 0); return true; }
-        catch (Throwable e) { return false; }
+        try { c.getPackageManager().getPackageInfo(PKG, 0); present = true; }
+        catch (Throwable e) { present = false; }
+        return present;
     }
 
     /** Se conecta al servicio de fábrica para leer el estado al arrancar (los avisos solo llegan al cambiar). */
@@ -101,6 +102,25 @@ final class Mtc {
             return s == null || s.trim().length() == 0 ? null : s.trim();
         } catch (Throwable e) { return null; }
         finally { r.recycle(); d.recycle(); }
+    }
+
+    /** Último estado conocido (aviso o servicio): celular conectado y audio A2DP conectado. */
+    static volatile int btState = -1, avState = -1;
+    static volatile boolean present;
+
+    static boolean audioConnected() { return present && btState > 0 && avState > 0; }
+
+    /**
+     * Play/pausa (0), siguiente (1) o anterior (-1) al módulo Bluetooth. Son los avisos del widget del launcher de
+     * fábrica: BTSerialService los escucha (receptor d) y los manda al módulo; no atiende las teclas multimedia de Android.
+     * Ojo: «siguiente» es com.microntek.widget.next (sin «bt»), así está en el servicio.
+     */
+    static boolean command(Context c, int which) {
+        if (!present) return false;
+        String a = which > 0 ? "com.microntek.widget.next"
+                : which < 0 ? "com.microntek.widget.btprev" : "com.microntek.widget.btplaypause";
+        try { c.sendBroadcast(new Intent(a)); return true; }
+        catch (Throwable e) { return false; }
     }
 
     /** Número del aviso (puede venir como int o byte). */
