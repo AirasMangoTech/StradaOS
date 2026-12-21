@@ -2438,3 +2438,16 @@ La app se abrió a pantalla completa. Ciérrala en Recientes y vuelve a intentar
 Para poder moverla y esconderla, cierra la app del mapa en Recientes y ábrela otra vez desde StradaOS	To be able to move and hide it, close the map app in Recents and open it again from StradaOS
 Desde tu celular	From your phone
 Elige tu app de música en Ajustes → Música	Choose your music app in Settings → Music
+Enviar al carro	Send to car
+Recibir destinos del celular	Receive destinations from your phone
+Comparte un lugar de Google Maps con la app «Send to car» y aparece un botón para navegar	Share a place from Google Maps with the Send to car app and a navigate button appears
+Código de emparejamiento	Pairing code
+Escríbelo una vez en la app del celular · toca para cambiarlo	Type it once in the phone app · tap to change it
+Cómo se usa	How to use
+Celular y pantalla en el mismo Wi-Fi (p. ej. el punto de acceso del celular). Toca el botón para navegar; déjalo presionado para descartarlo	Phone and screen on the same Wi-Fi (e.g. the phone's hotspot). Tap the button to navigate; hold it to dismiss
+Destino recibido del celular	Destination received from your phone
+Navegar al destino del celular	Navigate to the destination from your phone
+Destino descartado	Destination dismissed
+Destino	Destination
+Mi ubicación	My location
+No hay una app de mapas para abrir el destino	No maps app to open the destination

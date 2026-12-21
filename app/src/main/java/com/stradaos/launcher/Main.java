@@ -485,6 +485,7 @@ public class Main extends Activity {
 
     @Override
     protected void onDestroy() {
+        try { CarInbox.stop(); } catch (Throwable ignored) { }
         if (winSeen != null) winSeen.stop();
         try { stopGps(); } catch (Throwable ignored) { }   // 2.47.2: onPause ya no lo apaga al instante
         if (Canal.PLAY) Pay.end();
@@ -556,6 +557,7 @@ public class Main extends Activity {
         hideIdle();
         idleReset();
         syncLink();
+        syncInbox();
         if (pendingPhoneOpen) {
             pendingPhoneOpen = false;
             LinkServer srv = LinkServer.get();
@@ -16611,6 +16613,18 @@ public class Main extends Activity {
         }
         row(ph, "Descargar StradaOS Link", "La app gratis para el celular (Android 5 o más nuevo)", null,
             new Runnable() { public void run() { linkDialog("StradaOS Link", I18n.t("Instala StradaOS Link en tu celular Android para ver su pantalla aquí."), PhonePanel.DOWNLOAD_URL); } });
+        // Enviar al carro: destinos desde la app «Send to car» del celular
+        LinearLayout sc = section(body, "Enviar al carro");
+        toggle(sc, "Recibir destinos del celular", "Comparte un lugar de Google Maps con la app «Send to car» y aparece un botón para navegar", inboxOn(), new IntCb() { public void on(int i) {
+            prefs.edit().putBoolean("inbox_on", i == 1).apply(); syncInbox(); showSettings(C_CONN);
+        }});
+        if (inboxOn()) {
+            row(sc, "Código de emparejamiento", "Escríbelo una vez en la app del celular · toca para cambiarlo", inboxCode(),
+                new Runnable() { public void run() {
+                    prefs.edit().putString("inbox_code", CarInbox.newCode()).apply(); syncInbox(); showSettings(C_CONN);
+                }});
+            row(sc, "Cómo se usa", "Celular y pantalla en el mismo Wi-Fi (p. ej. el punto de acceso del celular). Toca el botón para navegar; déjalo presionado para descartarlo", null, null);
+        }
         LinearLayout hl = section(body, "Ayuda");
         row(hl, "El celular dice «Ninguna aplic. funciona…»", "Cómo evitar que EasyConnection tome el USB", null,
             new Runnable() { public void run() { usbHelp(); } });
@@ -19664,6 +19678,139 @@ public class Main extends Activity {
         boolean open = drawer != null;
         rebuild();   // los botones de la barra que abren esta app
         if (open) openDrawer();
+    }
+
+    // ───────────────────────── Enviar al carro (app «Send to car» del celular) ─────────────────────────
+    // El celular manda un destino por el Wi-Fi local (CarInbox). Aparece un botón flotante redondo, solo con el ícono de
+    // navegar, encima del inicio; al tocarlo abre Organic Maps con la ruta en carro desde la posición actual. Dejarlo
+    // presionado lo descarta. Se va solo a los 30 minutos. Funciona con cualquier tema (va encima de todo el contenido).
+    private CarInbox.Dest inboxDest;
+    private long inboxAt;
+    private ImageView navFab;
+    private static final long INBOX_TTL = 30 * 60 * 1000L;
+
+    private boolean inboxOn() { return prefs.getBoolean("inbox_on", false); }
+
+    private String inboxCode() {
+        String c = prefs.getString("inbox_code", "");
+        if (c == null || c.length() == 0) { c = CarInbox.newCode(); prefs.edit().putString("inbox_code", c).apply(); }
+        return c;
+    }
+
+    /** Enciende o apaga el receptor según el ajuste. Sigue escuchando con StradaOS detrás (p. ej. con Organic Maps abierto). */
+    private void syncInbox() {
+        if (!inboxOn()) { CarInbox.stop(); clearInbox(); return; }
+        CarInbox.start(this, inboxCode(), new CarInbox.Listener() { public void onDest(CarInbox.Dest d) {
+            inboxDest = d;
+            inboxAt = SystemClock.elapsedRealtime();
+            Toast.makeText(Main.this, I18n.t("Destino recibido del celular"), Toast.LENGTH_SHORT).show();
+            showNavFab();
+        }});
+        showNavFab();
+    }
+
+    private void clearInbox() {
+        inboxDest = null;
+        h.removeCallbacks(navFabTick);
+        if (navFab != null && navFab.getParent() instanceof ViewGroup) ((ViewGroup) navFab.getParent()).removeView(navFab);
+    }
+
+    /** Revisa cada 2 s: vence a los 30 min y vuelve a poner el botón si un cambio de tema rehízo la pantalla. */
+    private final Runnable navFabTick = new Runnable() { public void run() { showNavFab(); } };
+
+    private void showNavFab() {
+        h.removeCallbacks(navFabTick);
+        if (inboxDest == null) return;
+        if (SystemClock.elapsedRealtime() - inboxAt > INBOX_TTL) { clearInbox(); return; }
+        if (navFab == null) {
+            float d = getResources().getDisplayMetrics().density;
+            int size = Math.round(68 * d);
+            navFab = new ImageView(this);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(0xFFD8323C);
+            bg.setStroke(Math.round(3 * d), 0xFFFFFFFF);
+            navFab.setBackground(bg);
+            navFab.setImageBitmap(navIcon(Math.round(34 * d)));
+            navFab.setScaleType(ImageView.ScaleType.CENTER);
+            navFab.setContentDescription(I18n.t("Navegar al destino del celular"));
+            if (SDK >= 21) navFab.setElevation(8 * d);
+            navFab.setClickable(true);
+            navFab.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { openInboxDest(); } });
+            navFab.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
+                clearInbox();
+                Toast.makeText(Main.this, I18n.t("Destino descartado"), Toast.LENGTH_SHORT).show();
+                return true;
+            }});
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.START | Gravity.CENTER_VERTICAL);
+            lp.leftMargin = Math.round(28 * d);
+            navFab.setLayoutParams(lp);
+        }
+        if (navFab.getParent() == null) {
+            try { addContentView(navFab, navFab.getLayoutParams()); } catch (Throwable ignored) { }
+        }
+        navFab.bringToFront();
+        h.postDelayed(navFabTick, 2000);
+    }
+
+    /** Flecha de navegar blanca (sin texto, a pedido). */
+    private static Bitmap navIcon(int s) {
+        Bitmap bm = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bm);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFFFFFFFF);
+        android.graphics.Path a = new android.graphics.Path();
+        a.moveTo(s * 0.50f, s * 0.06f);
+        a.lineTo(s * 0.90f, s * 0.94f);
+        a.lineTo(s * 0.50f, s * 0.74f);
+        a.lineTo(s * 0.10f, s * 0.94f);
+        a.close();
+        c.drawPath(a, p);
+        return bm;
+    }
+
+    /** Abre Organic Maps: ruta en carro desde donde está el carro; sin GPS, muestra el punto. «Buscar en el carro»: su búsqueda. */
+    private void openInboxDest() {
+        CarInbox.Dest d = inboxDest;
+        if (d == null) return;
+        double cLat = wLat, cLon = wLon;
+        if (Double.isNaN(cLat)) { Location sv = savedLoc(); if (sv != null) { cLat = sv.getLatitude(); cLon = sv.getLongitude(); } }
+        boolean here = !Double.isNaN(cLat) && !Double.isNaN(cLon);
+        String name = d.name.length() > 0 ? d.name : I18n.t("Destino");
+        String om, geo;
+        if ("q".equals(d.kind)) {
+            om = "om://search?" + (here ? String.format(Locale.US, "cll=%.6f,%.6f&", cLat, cLon) : "") + "query=" + Uri.encode(d.query);
+            geo = "geo:0,0?q=" + Uri.encode(d.query);
+        } else if (here) {
+            om = String.format(Locale.US, "om://route?sll=%.6f,%.6f&saddr=%s&dll=%.6f,%.6f&daddr=%s&type=vehicle",
+                    cLat, cLon, Uri.encode(I18n.t("Mi ubicación")), d.lat, d.lon, Uri.encode(name));
+            geo = String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", d.lat, d.lon, d.lat, d.lon, Uri.encode(name));
+        } else {
+            om = String.format(Locale.US, "om://map?v=1&ll=%.6f,%.6f&n=%s", d.lat, d.lon, Uri.encode(name));
+            geo = String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", d.lat, d.lon, d.lat, d.lon, Uri.encode(name));
+        }
+        boolean opened = false;
+        for (String pkg : new String[]{"app.organicmaps", "app.organicmaps.web", "app.omaps"}) {
+            try {
+                getPackageManager().getPackageInfo(pkg, 0);
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(om));
+                i.setPackage(pkg);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                opened = true;
+                break;
+            } catch (Throwable ignored) { }
+        }
+        if (!opened) {   // sin Organic Maps: cualquier app de mapas
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(geo));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                opened = true;
+            } catch (Throwable ignored) { }
+        }
+        if (opened) clearInbox();
+        else toast("No hay una app de mapas para abrir el destino");
     }
 
     // ───────────────────────── Pantalla del celular (2.44, StradaOS Link) ─────────────────────────

@@ -1,0 +1,430 @@
+diff --git a/app/src/main/assets/i18n/en.txt b/app/src/main/assets/i18n/en.txt
+index 2a08c9e..620c58e 100644
+--- a/app/src/main/assets/i18n/en.txt
++++ b/app/src/main/assets/i18n/en.txt
+@@ -2438,3 +2438,16 @@ La app se abrió a pantalla completa. Ciérrala en Recientes y vuelve a intentar
+ Para poder moverla y esconderla, cierra la app del mapa en Recientes y ábrela otra vez desde StradaOS	To be able to move and hide it, close the map app in Recents and open it again from StradaOS
+ Desde tu celular	From your phone
+ Elige tu app de música en Ajustes → Música	Choose your music app in Settings → Music
++Enviar al carro	Send to car
++Recibir destinos del celular	Receive destinations from your phone
++Comparte un lugar de Google Maps con la app «Send to car» y aparece un botón para navegar	Share a place from Google Maps with the Send to car app and a navigate button appears
++Código de emparejamiento	Pairing code
++Escríbelo una vez en la app del celular · toca para cambiarlo	Type it once in the phone app · tap to change it
++Cómo se usa	How to use
++Celular y pantalla en el mismo Wi-Fi (p. ej. el punto de acceso del celular). Toca el botón para navegar; déjalo presionado para descartarlo	Phone and screen on the same Wi-Fi (e.g. the phone's hotspot). Tap the button to navigate; hold it to dismiss
++Destino recibido del celular	Destination received from your phone
++Navegar al destino del celular	Navigate to the destination from your phone
++Destino descartado	Destination dismissed
++Destino	Destination
++Mi ubicación	My location
++No hay una app de mapas para abrir el destino	No maps app to open the destination
+diff --git a/app/src/main/java/com/stradaos/launcher/CarInbox.java b/app/src/main/java/com/stradaos/launcher/CarInbox.java
+new file mode 100644
+index 0000000..63de085
+--- /dev/null
++++ b/app/src/main/java/com/stradaos/launcher/CarInbox.java
+@@ -0,0 +1,172 @@
++package com.stradaos.launcher;
++
++import android.content.Context;
++import android.net.wifi.WifiManager;
++import android.os.Handler;
++import android.os.Looper;
++
++import java.net.DatagramPacket;
++import java.net.DatagramSocket;
++import java.net.InetSocketAddress;
++import java.nio.charset.Charset;
++import java.security.SecureRandom;
++import java.util.ArrayDeque;
++import java.util.Locale;
++
++import javax.crypto.Mac;
++import javax.crypto.spec.SecretKeySpec;
++
++/**
++ * «Enviar al carro»: recibe destinos de la app «Send to car» del celular por la red Wi-Fi local (UDP 47331).
++ *
++ * Celular → pantalla (difusión), líneas unidas con '\n':
++ *   SOSN, 1, tipo, lat, lon, nombre, búsqueda, nonce, hmac
++ *   tipo: "p" punto (lat/lon), "q" buscar en el carro (búsqueda), "t" probar el emparejamiento.
++ *   hmac = HMAC-SHA256 con el código de emparejamiento como llave, sobre todas las líneas anteriores, en hex minúscula.
++ * Pantalla → celular (respuesta a la dirección y puerto de origen): SOSN, 1, OK, nonce, hmac(«SOSN\n1\nOK\n» + nonce)
++ *
++ * No usa la hora (el reloj de estas pantallas suele estar mal): los nonce recientes se recuerdan para no repetir.
++ * Las mismas reglas están en la app del celular (Protocol.java); hay que mantener las dos iguales.
++ */
++final class CarInbox {
++    static final int PORT = 47331;
++    private static final Charset UTF8 = Charset.forName("UTF-8");
++    private static final String CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
++
++    static final class Dest {
++        final String kind, name, query;
++        final double lat, lon;
++
++        Dest(String kind, double lat, double lon, String name, String query) {
++            this.kind = kind; this.lat = lat; this.lon = lon; this.name = name; this.query = query;
++        }
++    }
++
++    interface Listener { void onDest(Dest d); }
++
++    private static volatile Thread thread;
++    private static volatile DatagramSocket socket;
++    private static WifiManager.MulticastLock lock;
++    private static final Handler ui = new Handler(Looper.getMainLooper());
++
++    private CarInbox() { }
++
++    /** Código nuevo de 6 caracteres (sin letras que se confunden: I, L, O, 0, 1). */
++    static String newCode() {
++        SecureRandom r = new SecureRandom();
++        StringBuilder sb = new StringBuilder();
++        for (int i = 0; i < 6; i++) sb.append(CODE_CHARS.charAt(r.nextInt(CODE_CHARS.length())));
++        return sb.toString();
++    }
++
++    static String norm(String code) {
++        return code == null ? "" : code.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.US);
++    }
++
++    static synchronized boolean running() { return thread != null; }
++
++    /** Empieza a escuchar (si ya escucha, solo cambia el código). */
++    static synchronized void start(Context c, final String code, final Listener l) {
++        currentCode = norm(code);
++        listener = l;
++        if (thread != null) return;
++        try {
++            WifiManager wm = (WifiManager) c.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
++            if (wm != null) { lock = wm.createMulticastLock("StradaOS Send to car"); lock.setReferenceCounted(false); lock.acquire(); }
++        } catch (Throwable ignored) { }
++        Thread t = new Thread(new Runnable() { public void run() { loop(); } }, "StradaCarInbox");
++        t.setDaemon(true);
++        thread = t;
++        t.start();
++    }
++
++    static synchronized void stop() {
++        Thread t = thread;
++        thread = null;
++        DatagramSocket s = socket;
++        socket = null;
++        if (s != null) s.close();
++        if (t != null) t.interrupt();
++        if (lock != null) { try { lock.release(); } catch (Throwable ignored) { } lock = null; }
++        listener = null;
++    }
++
++    private static volatile String currentCode = "";
++    private static volatile Listener listener;
++    private static final ArrayDeque<String> seen = new ArrayDeque<>();
++
++    private static void loop() {
++        byte[] buf = new byte[2048];
++        while (thread == Thread.currentThread()) {
++            DatagramSocket s = null;
++            try {
++                s = new DatagramSocket(null);
++                s.setReuseAddress(true);
++                s.setBroadcast(true);
++                s.bind(new InetSocketAddress(PORT));
++                socket = s;
++                while (thread == Thread.currentThread()) {
++                    DatagramPacket p = new DatagramPacket(buf, buf.length);
++                    s.receive(p);
++                    handle(s, p);
++                }
++            } catch (Throwable e) {
++                if (s != null) s.close();
++                if (thread != Thread.currentThread()) return;
++                try { Thread.sleep(3000); } catch (InterruptedException ie) { return; }   // la red cambió: reintenta
++            }
++        }
++    }
++
++    private static void handle(DatagramSocket s, DatagramPacket p) {
++        String code = currentCode;
++        if (code.length() == 0) return;
++        String msg = new String(p.getData(), 0, p.getLength(), UTF8);
++        String[] f = msg.split("\n", -1);
++        if (f.length != 9 || !"SOSN".equals(f[0]) || !"1".equals(f[1])) return;
++        String body = msg.substring(0, msg.lastIndexOf('\n'));
++        if (!hmac(code, body).equals(f[8])) return;          // otro código: no es para esta pantalla
++        String nonce = f[7];
++        boolean repeat;
++        synchronized (seen) {
++            repeat = seen.contains(nonce);
++            if (!repeat) { seen.addLast(nonce); while (seen.size() > 64) seen.removeFirst(); }
++        }
++        // responde siempre (también a repeticiones: el celular reintenta si se perdió la respuesta)
++        try {
++            byte[] ok = ("SOSN\n1\nOK\n" + nonce + "\n" + hmac(code, "SOSN\n1\nOK\n" + nonce)).getBytes(UTF8);
++            s.send(new DatagramPacket(ok, ok.length, p.getAddress(), p.getPort()));
++        } catch (Throwable ignored) { }
++        if (repeat || "t".equals(f[2])) return;
++        double lat = num(f[3]), lon = num(f[4]);
++        final Dest d;
++        if ("p".equals(f[2]) && !Double.isNaN(lat) && !Double.isNaN(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
++            d = new Dest("p", lat, lon, f[5].trim(), "");
++        } else if ("q".equals(f[2]) && f[6].trim().length() > 0) {
++            d = new Dest("q", Double.NaN, Double.NaN, "", f[6].trim());
++        } else {
++            return;
++        }
++        ui.post(new Runnable() { public void run() {
++            Listener l = listener;
++            if (l != null) l.onDest(d);
++        }});
++    }
++
++    private static double num(String s) {
++        try { return s == null || s.length() == 0 ? Double.NaN : Double.parseDouble(s); } catch (NumberFormatException e) { return Double.NaN; }
++    }
++
++    static String hmac(String code, String body) {
++        try {
++            Mac mac = Mac.getInstance("HmacSHA256");
++            mac.init(new SecretKeySpec(norm(code).getBytes(UTF8), "HmacSHA256"));
++            byte[] h = mac.doFinal(body.getBytes(UTF8));
++            StringBuilder sb = new StringBuilder(h.length * 2);
++            for (byte x : h) sb.append(String.format(Locale.US, "%02x", x & 0xff));
++            return sb.toString();
++        } catch (Exception e) {
++            return "";
++        }
++    }
++}
+diff --git a/app/src/main/java/com/stradaos/launcher/LiveMapView.java b/app/src/main/java/com/stradaos/launcher/LiveMapView.java
+index ff5afbd..a69c586 100644
+--- a/app/src/main/java/com/stradaos/launcher/LiveMapView.java
++++ b/app/src/main/java/com/stradaos/launcher/LiveMapView.java
+@@ -427,6 +427,9 @@ public class LiveMapView extends View {
+         deleteOld(new File(c.getCacheDir(), "tiles"));
+         deleteOld(new File(c.getCacheDir(), "tiles_v2"));
+         bright = c.getSharedPreferences("launcher", 0).getInt("map_bright", 1);
++        // el zoom elegido a mano sobrevive a cambios de tema/ajustes (que rehacen el mapa) y al empezar una ruta
++        int kz = c.getSharedPreferences("launcher", 0).getInt("map_zoom_kept", -1);
++        if (kz >= 11 && kz <= 18) { zoom = kz; userZoom = true; }
+         grid.setColor(MapStyle.now() == MapStyle.MIDNIGHT ? 0xFF1C1D20 : MapStyle.now() == MapStyle.CLEAN ? 0xFFE4E4E2 : Main.MAP_LIGHT ? 0xFFD5D9E0 : 0xFF22252C);
+         grid.setStrokeWidth(Math.max(1, s));
+         text.setColor(Main.MAP_LIGHT ? 0x99000000 : 0x99FFFFFF);
+@@ -1091,6 +1094,7 @@ public class LiveMapView extends View {
+     public void cycleZoom() {
+         userZoom = true;
+         zoom = zoom >= 17 ? 14 : zoom + 1;
++        keepZoom(zoom);
+         invalidate();
+     }
+ 
+@@ -1098,6 +1102,12 @@ public class LiveMapView extends View {
+     void zoomBy(int d) {
+         if (exploring) { lastTouch = SystemClock.uptimeMillis(); zoom = Math.max(MINZ, Math.min(maxZoom(), zoom + d)); invalidate(); return; }
+         userZoom = true; zoomTo(Math.max(11, Math.min(18, zoom + d)), true);
++        keepZoom(zoom);
++    }
++
++    /** Recuerda el zoom elegido a mano (-1: vuelve al zoom automático según la velocidad). */
++    private void keepZoom(int z) {
++        try { getContext().getSharedPreferences("launcher", 0).edit().putInt("map_zoom_kept", z).apply(); } catch (Throwable ignored) { }
+     }
+ 
+     /**
+@@ -1108,6 +1118,7 @@ public class LiveMapView extends View {
+         holdLow = false;   // con «Abajo», el carro baja ahora, al volver a seguirlo
+         if (exploring) follow();
+         userZoom = false;
++        keepZoom(-1);   // el botón de centrar vuelve al zoom automático a propósito
+         zoomTo(hasFix() ? autoLevel(lastKmh) : 16, true);
+     }
+ 
+@@ -1127,6 +1138,8 @@ public class LiveMapView extends View {
+ 
+     /** Main, al empezar una ruta: como autoZoom(), pero explorando cerca del carro vuelve a él deslizándose. */
+     void backToCar() {
++        // con zoom elegido a mano, empezar una ruta ya no lo cambia: solo vuelve a seguir al carro
++        if (exploring ? savedUserZoom : userZoom) { if (exploring) follow(); return; }
+         if (!exploring || Double.isNaN(dLat)) { autoZoom(); return; }
+         double ox = eX - wx(dLon), oy = eY - wy(dLat);
+         ox -= Math.floor(ox + 0.5);   // por el camino corto (el mundo da la vuelta)
+diff --git a/app/src/main/java/com/stradaos/launcher/Main.java b/app/src/main/java/com/stradaos/launcher/Main.java
+index 9ed145d..d6e77a6 100644
+--- a/app/src/main/java/com/stradaos/launcher/Main.java
++++ b/app/src/main/java/com/stradaos/launcher/Main.java
+@@ -485,6 +485,7 @@ public class Main extends Activity {
+ 
+     @Override
+     protected void onDestroy() {
++        try { CarInbox.stop(); } catch (Throwable ignored) { }
+         if (winSeen != null) winSeen.stop();
+         try { stopGps(); } catch (Throwable ignored) { }   // 2.47.2: onPause ya no lo apaga al instante
+         if (Canal.PLAY) Pay.end();
+@@ -556,6 +557,7 @@ public class Main extends Activity {
+         hideIdle();
+         idleReset();
+         syncLink();
++        syncInbox();
+         if (pendingPhoneOpen) {
+             pendingPhoneOpen = false;
+             LinkServer srv = LinkServer.get();
+@@ -16611,6 +16613,18 @@ public class Main extends Activity {
+         }
+         row(ph, "Descargar StradaOS Link", "La app gratis para el celular (Android 5 o más nuevo)", null,
+             new Runnable() { public void run() { linkDialog("StradaOS Link", I18n.t("Instala StradaOS Link en tu celular Android para ver su pantalla aquí."), PhonePanel.DOWNLOAD_URL); } });
++        // Enviar al carro: destinos desde la app «Send to car» del celular
++        LinearLayout sc = section(body, "Enviar al carro");
++        toggle(sc, "Recibir destinos del celular", "Comparte un lugar de Google Maps con la app «Send to car» y aparece un botón para navegar", inboxOn(), new IntCb() { public void on(int i) {
++            prefs.edit().putBoolean("inbox_on", i == 1).apply(); syncInbox(); showSettings(C_CONN);
++        }});
++        if (inboxOn()) {
++            row(sc, "Código de emparejamiento", "Escríbelo una vez en la app del celular · toca para cambiarlo", inboxCode(),
++                new Runnable() { public void run() {
++                    prefs.edit().putString("inbox_code", CarInbox.newCode()).apply(); syncInbox(); showSettings(C_CONN);
++                }});
++            row(sc, "Cómo se usa", "Celular y pantalla en el mismo Wi-Fi (p. ej. el punto de acceso del celular). Toca el botón para navegar; déjalo presionado para descartarlo", null, null);
++        }
+         LinearLayout hl = section(body, "Ayuda");
+         row(hl, "El celular dice «Ninguna aplic. funciona…»", "Cómo evitar que EasyConnection tome el USB", null,
+             new Runnable() { public void run() { usbHelp(); } });
+@@ -19666,6 +19680,139 @@ public class Main extends Activity {
+         if (open) openDrawer();
+     }
+ 
++    // ───────────────────────── Enviar al carro (app «Send to car» del celular) ─────────────────────────
++    // El celular manda un destino por el Wi-Fi local (CarInbox). Aparece un botón flotante redondo, solo con el ícono de
++    // navegar, encima del inicio; al tocarlo abre Organic Maps con la ruta en carro desde la posición actual. Dejarlo
++    // presionado lo descarta. Se va solo a los 30 minutos. Funciona con cualquier tema (va encima de todo el contenido).
++    private CarInbox.Dest inboxDest;
++    private long inboxAt;
++    private ImageView navFab;
++    private static final long INBOX_TTL = 30 * 60 * 1000L;
++
++    private boolean inboxOn() { return prefs.getBoolean("inbox_on", false); }
++
++    private String inboxCode() {
++        String c = prefs.getString("inbox_code", "");
++        if (c == null || c.length() == 0) { c = CarInbox.newCode(); prefs.edit().putString("inbox_code", c).apply(); }
++        return c;
++    }
++
++    /** Enciende o apaga el receptor según el ajuste. Sigue escuchando con StradaOS detrás (p. ej. con Organic Maps abierto). */
++    private void syncInbox() {
++        if (!inboxOn()) { CarInbox.stop(); clearInbox(); return; }
++        CarInbox.start(this, inboxCode(), new CarInbox.Listener() { public void onDest(CarInbox.Dest d) {
++            inboxDest = d;
++            inboxAt = SystemClock.elapsedRealtime();
++            Toast.makeText(Main.this, I18n.t("Destino recibido del celular"), Toast.LENGTH_SHORT).show();
++            showNavFab();
++        }});
++        showNavFab();
++    }
++
++    private void clearInbox() {
++        inboxDest = null;
++        h.removeCallbacks(navFabTick);
++        if (navFab != null && navFab.getParent() instanceof ViewGroup) ((ViewGroup) navFab.getParent()).removeView(navFab);
++    }
++
++    /** Revisa cada 2 s: vence a los 30 min y vuelve a poner el botón si un cambio de tema rehízo la pantalla. */
++    private final Runnable navFabTick = new Runnable() { public void run() { showNavFab(); } };
++
++    private void showNavFab() {
++        h.removeCallbacks(navFabTick);
++        if (inboxDest == null) return;
++        if (SystemClock.elapsedRealtime() - inboxAt > INBOX_TTL) { clearInbox(); return; }
++        if (navFab == null) {
++            float d = getResources().getDisplayMetrics().density;
++            int size = Math.round(68 * d);
++            navFab = new ImageView(this);
++            GradientDrawable bg = new GradientDrawable();
++            bg.setShape(GradientDrawable.OVAL);
++            bg.setColor(0xFFD8323C);
++            bg.setStroke(Math.round(3 * d), 0xFFFFFFFF);
++            navFab.setBackground(bg);
++            navFab.setImageBitmap(navIcon(Math.round(34 * d)));
++            navFab.setScaleType(ImageView.ScaleType.CENTER);
++            navFab.setContentDescription(I18n.t("Navegar al destino del celular"));
++            if (SDK >= 21) navFab.setElevation(8 * d);
++            navFab.setClickable(true);
++            navFab.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { openInboxDest(); } });
++            navFab.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
++                clearInbox();
++                Toast.makeText(Main.this, I18n.t("Destino descartado"), Toast.LENGTH_SHORT).show();
++                return true;
++            }});
++            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.START | Gravity.CENTER_VERTICAL);
++            lp.leftMargin = Math.round(28 * d);
++            navFab.setLayoutParams(lp);
++        }
++        if (navFab.getParent() == null) {
++            try { addContentView(navFab, navFab.getLayoutParams()); } catch (Throwable ignored) { }
++        }
++        navFab.bringToFront();
++        h.postDelayed(navFabTick, 2000);
++    }
++
++    /** Flecha de navegar blanca (sin texto, a pedido). */
++    private static Bitmap navIcon(int s) {
++        Bitmap bm = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
++        android.graphics.Canvas c = new android.graphics.Canvas(bm);
++        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
++        p.setColor(0xFFFFFFFF);
++        android.graphics.Path a = new android.graphics.Path();
++        a.moveTo(s * 0.50f, s * 0.06f);
++        a.lineTo(s * 0.90f, s * 0.94f);
++        a.lineTo(s * 0.50f, s * 0.74f);
++        a.lineTo(s * 0.10f, s * 0.94f);
++        a.close();
++        c.drawPath(a, p);
++        return bm;
++    }
++
++    /** Abre Organic Maps: ruta en carro desde donde está el carro; sin GPS, muestra el punto. «Buscar en el carro»: su búsqueda. */
++    private void openInboxDest() {
++        CarInbox.Dest d = inboxDest;
++        if (d == null) return;
++        double cLat = wLat, cLon = wLon;
++        if (Double.isNaN(cLat)) { Location sv = savedLoc(); if (sv != null) { cLat = sv.getLatitude(); cLon = sv.getLongitude(); } }
++        boolean here = !Double.isNaN(cLat) && !Double.isNaN(cLon);
++        String name = d.name.length() > 0 ? d.name : I18n.t("Destino");
++        String om, geo;
++        if ("q".equals(d.kind)) {
++            om = "om://search?" + (here ? String.format(Locale.US, "cll=%.6f,%.6f&", cLat, cLon) : "") + "query=" + Uri.encode(d.query);
++            geo = "geo:0,0?q=" + Uri.encode(d.query);
++        } else if (here) {
++            om = String.format(Locale.US, "om://route?sll=%.6f,%.6f&saddr=%s&dll=%.6f,%.6f&daddr=%s&type=vehicle",
++                    cLat, cLon, Uri.encode(I18n.t("Mi ubicación")), d.lat, d.lon, Uri.encode(name));
++            geo = String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", d.lat, d.lon, d.lat, d.lon, Uri.encode(name));
++        } else {
++            om = String.format(Locale.US, "om://map?v=1&ll=%.6f,%.6f&n=%s", d.lat, d.lon, Uri.encode(name));
++            geo = String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", d.lat, d.lon, d.lat, d.lon, Uri.encode(name));
++        }
++        boolean opened = false;
++        for (String pkg : new String[]{"app.organicmaps", "app.organicmaps.web", "app.omaps"}) {
++            try {
++                getPackageManager().getPackageInfo(pkg, 0);
++                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(om));
++                i.setPackage(pkg);
++                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                startActivity(i);
++                opened = true;
++                break;
++            } catch (Throwable ignored) { }
++        }
++        if (!opened) {   // sin Organic Maps: cualquier app de mapas
++            try {
++                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(geo));
++                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                startActivity(i);
++                opened = true;
++            } catch (Throwable ignored) { }
++        }
++        if (opened) clearInbox();
++        else toast("No hay una app de mapas para abrir el destino");
++    }
++
+     // ───────────────────────── Pantalla del celular (2.44, StradaOS Link) ─────────────────────────
+     // El receptor (LinkServer) corre solo con el ajuste encendido. El panel (PhonePanel) va encima de cualquier tema,
+     // del lado contrario al del vehículo, con su pestaña en el borde.

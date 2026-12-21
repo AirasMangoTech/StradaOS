@@ -164,6 +164,12 @@ public class LiveMapView extends View {
     private long lastTouch;
     /** Pellizco en curso: escala sobre el zoom entero (entre 0,5 y 2) alrededor del punto entre los dedos. */
     private float pinch = 1f, pinchX, pinchY;
+    // Giro con dos dedos: el rumbo que queda arriba (grados, 0 = norte). Sigue al rehacer el mapa (estático) y al volver a
+    // seguir al carro con «Norte arriba»; con «Según tu dirección», siguiendo manda el rumbo del carro. El botón de centrar
+    // lo devuelve al norte, y cerca del norte (±10°) se endereza solo al soltar.
+    static float userRot;
+    private boolean twisting;
+    private float twistA0, twistRot0;
     private float ctlTop, ctlBottom, navTopY = -1, navReserve;
     /** Lado del botón redondo del navegador: 1 derecha, -1 izquierda, 0 no hay. */
     private int navSide;
@@ -427,6 +433,9 @@ public class LiveMapView extends View {
         deleteOld(new File(c.getCacheDir(), "tiles"));
         deleteOld(new File(c.getCacheDir(), "tiles_v2"));
         bright = c.getSharedPreferences("launcher", 0).getInt("map_bright", 1);
+        // el zoom elegido a mano sobrevive a cambios de tema/ajustes (que rehacen el mapa) y al empezar una ruta
+        int kz = c.getSharedPreferences("launcher", 0).getInt("map_zoom_kept", -1);
+        if (kz >= 11 && kz <= 18) { zoom = kz; userZoom = true; }
         grid.setColor(MapStyle.now() == MapStyle.MIDNIGHT ? 0xFF1C1D20 : MapStyle.now() == MapStyle.CLEAN ? 0xFFE4E4E2 : Main.MAP_LIGHT ? 0xFFD5D9E0 : 0xFF22252C);
         grid.setStrokeWidth(Math.max(1, s));
         text.setColor(Main.MAP_LIGHT ? 0x99000000 : 0x99FFFFFF);
@@ -1091,6 +1100,7 @@ public class LiveMapView extends View {
     public void cycleZoom() {
         userZoom = true;
         zoom = zoom >= 17 ? 14 : zoom + 1;
+        keepZoom(zoom);
         invalidate();
     }
 
@@ -1098,6 +1108,12 @@ public class LiveMapView extends View {
     void zoomBy(int d) {
         if (exploring) { lastTouch = SystemClock.uptimeMillis(); zoom = Math.max(MINZ, Math.min(maxZoom(), zoom + d)); invalidate(); return; }
         userZoom = true; zoomTo(Math.max(11, Math.min(18, zoom + d)), true);
+        keepZoom(zoom);
+    }
+
+    /** Recuerda el zoom elegido a mano (-1: vuelve al zoom automático según la velocidad). */
+    private void keepZoom(int z) {
+        try { getContext().getSharedPreferences("launcher", 0).edit().putInt("map_zoom_kept", z).apply(); } catch (Throwable ignored) { }
     }
 
     /**
@@ -1108,6 +1124,8 @@ public class LiveMapView extends View {
         holdLow = false;   // con «Abajo», el carro baja ahora, al volver a seguirlo
         if (exploring) follow();
         userZoom = false;
+        keepZoom(-1);   // el botón de centrar vuelve al zoom automático a propósito
+        userRot = 0;    // y al norte arriba (o al rumbo, con «Según tu dirección»)
         zoomTo(hasFix() ? autoLevel(lastKmh) : 16, true);
     }
 
@@ -1127,6 +1145,8 @@ public class LiveMapView extends View {
 
     /** Main, al empezar una ruta: como autoZoom(), pero explorando cerca del carro vuelve a él deslizándose. */
     void backToCar() {
+        // con zoom elegido a mano, empezar una ruta ya no lo cambia: solo vuelve a seguir al carro
+        if (exploring ? savedUserZoom : userZoom) { if (exploring) follow(); return; }
         if (!exploring || Double.isNaN(dLat)) { autoZoom(); return; }
         double ox = eX - wx(dLon), oy = eY - wy(dLat);
         ox -= Math.floor(ox + 0.5);   // por el camino corto (el mundo da la vuelta)
@@ -1137,7 +1157,7 @@ public class LiveMapView extends View {
         long now = SystemClock.uptimeMillis();
         zFrom = zv = z0; zStart = now; lastLv = fadeLv = -1;   // el zoom, desde el que se exploraba
         backX = ox; backY = oy;
-        backBr = Float.isNaN(dBr) ? 0 : ((0 - dBr) % 360 + 540) % 360 - 180;   // explorando, norte arriba
+        backBr = Float.isNaN(dBr) ? 0 : ((userRot - dBr) % 360 + 540) % 360 - 180;   // explorando, con el giro de los dedos
         backCy = getHeight() / 2f;
         lowY = -1;   // «Abajo»: la altura final ya; el deslizamiento lo lleva backCy
         backing = true;
@@ -1221,6 +1241,7 @@ public class LiveMapView extends View {
         double la = !Double.isNaN(dLat) ? dLat : tLat, lo = !Double.isNaN(dLon) ? dLon : tLon;
         if (Double.isNaN(la)) return;
         eX = wx(lo); eY = wy(la);
+        if (headingUp && !Float.isNaN(dBr)) userRot = dBr;   // explorando, el mapa no salta al norte: queda como iba
         savedZoom = zoom; savedUserZoom = userZoom;
         exploring = true;
         lastTouch = SystemClock.uptimeMillis();
@@ -1235,6 +1256,7 @@ public class LiveMapView extends View {
         if (!exploring) return;
         exploring = false;
         pinch = 1f;
+        if (headingUp) userRot = 0;   // siguiendo «Según tu dirección» manda el rumbo del carro
         zoom = savedZoom; userZoom = savedUserZoom;
         zv = zFrom = zoom; lastLv = fadeLv = -1;   // la vista salta al carro: el zoom también, sin deslizarse
         ui.removeCallbacks(returnCheck);
@@ -1271,6 +1293,11 @@ public class LiveMapView extends View {
 
     /** Mueve el centro explorado (px de pantalla, en el sentido contrario al dedo). */
     private void pan(float dx, float dy) {
+        if (userRot != 0) {   // el mapa está girado: el movimiento del dedo, llevado al mapa sin girar
+            double r = Math.toRadians(userRot), cos = Math.cos(r), sin = Math.sin(r);
+            float ux = (float) (dx * cos - dy * sin), uy = (float) (dx * sin + dy * cos);
+            dx = ux; dy = uy;
+        }
         double k = 256 * s * (double) (1 << zoom) * pinch;
         eX += dx / k; eY += dy / k;
         eX -= Math.floor(eX);
@@ -1284,8 +1311,14 @@ public class LiveMapView extends View {
         if (nz == zoom) return;
         float cx = midX(getWidth()), cy = getHeight() / 2f;
         double k0 = 256 * s * (double) (1 << zoom), k1 = 256 * s * (double) (1 << nz);
-        double wxp = eX + (px - cx) / k0, wyp = eY + (py - cy) / k0;
-        eX = wxp - (px - cx) / k1; eY = wyp - (py - cy) / k1;
+        double ox = px - cx, oy = py - cy;
+        if (userRot != 0) {   // mapa girado: el punto bajo los dedos, en el mapa sin girar
+            double r = Math.toRadians(userRot), cos = Math.cos(r), sin = Math.sin(r);
+            double ux = ox * cos - oy * sin, uy = ox * sin + oy * cos;
+            ox = ux; oy = uy;
+        }
+        double wxp = eX + ox / k0, wyp = eY + oy / k0;
+        eX = wxp - ox / k1; eY = wyp - oy / k1;
         eX -= Math.floor(eX);
         eY = Math.max(0, Math.min(1, eY));
         zoom = nz;
@@ -1380,8 +1413,46 @@ public class LiveMapView extends View {
         }
         sgd.onTouchEvent(e);
         gd.onTouchEvent(e);
+        twist(e, a);
         if ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) && !sgd.isInProgress()) endPinch();
         return true;
+    }
+
+    /**
+     * Giro con dos dedos. Empieza al girar más de 12° (así un pellizco no gira el mapa sin querer), entra a «Explorar»
+     * como el pellizco y gira alrededor del centro de la vista. Al soltar cerca del norte (±10°) se endereza.
+     */
+    private void twist(MotionEvent e, int a) {
+        if (e.getPointerCount() < 2) {
+            if (twisting && (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL || a == MotionEvent.ACTION_POINTER_UP)) endTwist();
+            return;
+        }
+        float ang = (float) Math.toDegrees(Math.atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0)));
+        if (a == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2) {
+            twisting = false; twistA0 = ang; twistRot0 = userRot;
+            return;
+        }
+        if (a == MotionEvent.ACTION_POINTER_UP) { if (twisting) endTwist(); return; }
+        if (a != MotionEvent.ACTION_MOVE) return;
+        float d = ((ang - twistA0) % 360 + 540) % 360 - 180;
+        if (!twisting) {
+            if (Math.abs(d) < 12f) return;
+            if (!exploring) explore();
+            if (!exploring) return;
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            twisting = true;
+            twistA0 = ang; twistRot0 = userRot; d = 0;   // sin salto: gira desde aquí
+        }
+        userRot = ((twistRot0 - d) % 360 + 360) % 360;   // los dedos giran a la derecha → el mapa gira a la derecha
+        lastTouch = SystemClock.uptimeMillis();
+        invalidate();
+    }
+
+    private void endTwist() {
+        twisting = false;
+        if (userRot < 10f || userRot > 350f) userRot = 0;
+        lastTouch = SystemClock.uptimeMillis();
+        invalidate();
     }
 
     /** Botones de «Explorar» (+, −, centrar), a la derecha y antes del difuminado de Cobalto. */
@@ -1495,8 +1566,9 @@ public class LiveMapView extends View {
                 fy = ((1.0 - Math.log(Math.tan(latR) + 1.0 / Math.cos(latR)) / Math.PI) / 2.0 + backY * bk) * n;
             }
             float ts = 256 * s * (float) Math.pow(2, zv - lv);   // tamaño de tesela en pantalla
-            boolean rot = !ex && headingUp && !Float.isNaN(dBr);   // explorando: norte arriba
-            float mapBr = rot ? dBr + backBr * bk : 0;             // al volver al carro, el giro también se desliza
+            boolean headRot = !ex && headingUp && !Float.isNaN(dBr);
+            boolean rot = headRot || userRot != 0;                 // explorando o con «Norte arriba»: el giro de los dedos
+            float mapBr = headRot ? dBr + backBr * bk : userRot;   // al volver al carro, el giro también se desliza
             float hb = h - padB;   // Cristal en vertical: el panel tapa la parte de abajo
             float cx = midX(w), cy = ex ? h / 2f : Nav.active != null ? (rot ? hb * 0.54f : hb * 0.50f) : hb * (padB > 0 ? 0.56f : 0.42f);
             if (focusOn && !ex) {
@@ -1634,6 +1706,7 @@ public class LiveMapView extends View {
                 drawMarker(c, mapX(dLon, fx, cx, ts, n), mapY(dLat, fy, cy, ts, n), false);
                 markerInMap = false;
             }
+            if (ex && !Double.isNaN(dLat)) drawMarker(c, mapX(dLon, fx, cx, ts, n), mapY(dLat, fy, cy, ts, n), false);
             if (rot) c.restore();
             if (tilted) c.restore();
             // PR #107 (a prueba): nombres del .map en la pantalla, siempre al derecho
@@ -1647,11 +1720,11 @@ public class LiveMapView extends View {
             // arriba, lo lejano se desvanece hacia el fondo del mapa
             if (tilted && !bd) drawHorizon(c, vL, vT, vR, vB - vT, tv / TILT);
             if (!ex) {
+                markerBase = mapBr;
                 if (bk == 0) drawMarker(c, cx, cy, rot);
                 if (bk == 0 && roadLabel) drawRoadName(c, cx, cy, w, h); else roadR.setEmpty();
                 if (bk == 0 && crossLabels) drawCrossNames(c, fx, fy, cx, cy, ts, n, mapBr, rot, tilted, vL, vT, vR, vB, w, h, now);
             }
-            else if (!Double.isNaN(dLat)) drawMarker(c, mapX(dLon, fx, cx, ts, n), mapY(dLat, fy, cy, ts, n), false);
             if (ex && pinch != 1f) c.restore();
             if (bd) drawFade(c, w, h);
             String attr = anyFile ? I18n.t("© colaboradores de OpenStreetMap") + " · mapsforge"
@@ -2155,6 +2228,8 @@ public class LiveMapView extends View {
         c.restore();
     }
 
+    private float markerBase;   // giro del mapa con la flecha en el centro (la flecha apunta al rumbo menos ese giro)
+
     private void drawMarker(Canvas c, float x, float y, boolean rotated) {
         halo.setColor((Main.RED & 0x00FFFFFF) | 0x40000000);
         c.save();
@@ -2163,7 +2238,7 @@ public class LiveMapView extends View {
         float k = viewTilt && !markerInMap ? (float) Math.cos(Math.toRadians(tiltV)) : 1f;
         if (k < 0.999f) c.scale(1f, Math.max(0.5f, k), x, y);
         c.drawCircle(x, y, 22 * s, halo);
-        c.rotate(rotated || Float.isNaN(dBr) ? 0 : dBr, x, y);
+        c.rotate(Float.isNaN(dBr) ? 0 : rotated ? dBr - markerBase : dBr, x, y);
         tri.reset();
         tri.moveTo(x, y - 14 * s);
         tri.lineTo(x + 10 * s, y + 11 * s);

@@ -1,0 +1,1039 @@
+diff --git a/app/src/main/assets/i18n/en.txt b/app/src/main/assets/i18n/en.txt
+index dbad40f..620c58e 100644
+--- a/app/src/main/assets/i18n/en.txt
++++ b/app/src/main/assets/i18n/en.txt
+@@ -2436,3 +2436,18 @@ Tócalo para cambiar entre nuestro mapa y la app, arrástralo para moverlo, déj
+ Restablecer su lugar	Reset its position
+ La app se abrió a pantalla completa. Ciérrala en Recientes y vuelve a intentarlo desde StradaOS	The app opened in full screen. Close it in Recents and try again from StradaOS
+ Para poder moverla y esconderla, cierra la app del mapa en Recientes y ábrela otra vez desde StradaOS	To be able to move and hide it, close the map app in Recents and open it again from StradaOS
++Desde tu celular	From your phone
++Elige tu app de música en Ajustes → Música	Choose your music app in Settings → Music
++Enviar al carro	Send to car
++Recibir destinos del celular	Receive destinations from your phone
++Comparte un lugar de Google Maps con la app «Send to car» y aparece un botón para navegar	Share a place from Google Maps with the Send to car app and a navigate button appears
++Código de emparejamiento	Pairing code
++Escríbelo una vez en la app del celular · toca para cambiarlo	Type it once in the phone app · tap to change it
++Cómo se usa	How to use
++Celular y pantalla en el mismo Wi-Fi (p. ej. el punto de acceso del celular). Toca el botón para navegar; déjalo presionado para descartarlo	Phone and screen on the same Wi-Fi (e.g. the phone's hotspot). Tap the button to navigate; hold it to dismiss
++Destino recibido del celular	Destination received from your phone
++Navegar al destino del celular	Navigate to the destination from your phone
++Destino descartado	Destination dismissed
++Destino	Destination
++Mi ubicación	My location
++No hay una app de mapas para abrir el destino	No maps app to open the destination
+diff --git a/app/src/main/java/com/stradaos/launcher/CarInbox.java b/app/src/main/java/com/stradaos/launcher/CarInbox.java
+new file mode 100644
+index 0000000..63de085
+--- /dev/null
++++ b/app/src/main/java/com/stradaos/launcher/CarInbox.java
+@@ -0,0 +1,172 @@
++package com.stradaos.launcher;
++
++import android.content.Context;
++import android.net.wifi.WifiManager;
++import android.os.Handler;
++import android.os.Looper;
++
++import java.net.DatagramPacket;
++import java.net.DatagramSocket;
++import java.net.InetSocketAddress;
++import java.nio.charset.Charset;
++import java.security.SecureRandom;
++import java.util.ArrayDeque;
++import java.util.Locale;
++
++import javax.crypto.Mac;
++import javax.crypto.spec.SecretKeySpec;
++
++/**
++ * «Enviar al carro»: recibe destinos de la app «Send to car» del celular por la red Wi-Fi local (UDP 47331).
++ *
++ * Celular → pantalla (difusión), líneas unidas con '\n':
++ *   SOSN, 1, tipo, lat, lon, nombre, búsqueda, nonce, hmac
++ *   tipo: "p" punto (lat/lon), "q" buscar en el carro (búsqueda), "t" probar el emparejamiento.
++ *   hmac = HMAC-SHA256 con el código de emparejamiento como llave, sobre todas las líneas anteriores, en hex minúscula.
++ * Pantalla → celular (respuesta a la dirección y puerto de origen): SOSN, 1, OK, nonce, hmac(«SOSN\n1\nOK\n» + nonce)
++ *
++ * No usa la hora (el reloj de estas pantallas suele estar mal): los nonce recientes se recuerdan para no repetir.
++ * Las mismas reglas están en la app del celular (Protocol.java); hay que mantener las dos iguales.
++ */
++final class CarInbox {
++    static final int PORT = 47331;
++    private static final Charset UTF8 = Charset.forName("UTF-8");
++    private static final String CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
++
++    static final class Dest {
++        final String kind, name, query;
++        final double lat, lon;
++
++        Dest(String kind, double lat, double lon, String name, String query) {
++            this.kind = kind; this.lat = lat; this.lon = lon; this.name = name; this.query = query;
++        }
++    }
++
++    interface Listener { void onDest(Dest d); }
++
++    private static volatile Thread thread;
++    private static volatile DatagramSocket socket;
++    private static WifiManager.MulticastLock lock;
++    private static final Handler ui = new Handler(Looper.getMainLooper());
++
++    private CarInbox() { }
++
++    /** Código nuevo de 6 caracteres (sin letras que se confunden: I, L, O, 0, 1). */
++    static String newCode() {
++        SecureRandom r = new SecureRandom();
++        StringBuilder sb = new StringBuilder();
++        for (int i = 0; i < 6; i++) sb.append(CODE_CHARS.charAt(r.nextInt(CODE_CHARS.length())));
++        return sb.toString();
++    }
++
++    static String norm(String code) {
++        return code == null ? "" : code.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.US);
++    }
++
++    static synchronized boolean running() { return thread != null; }
++
++    /** Empieza a escuchar (si ya escucha, solo cambia el código). */
++    static synchronized void start(Context c, final String code, final Listener l) {
++        currentCode = norm(code);
++        listener = l;
++        if (thread != null) return;
++        try {
++            WifiManager wm = (WifiManager) c.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
++            if (wm != null) { lock = wm.createMulticastLock("StradaOS Send to car"); lock.setReferenceCounted(false); lock.acquire(); }
++        } catch (Throwable ignored) { }
++        Thread t = new Thread(new Runnable() { public void run() { loop(); } }, "StradaCarInbox");
++        t.setDaemon(true);
++        thread = t;
++        t.start();
++    }
++
++    static synchronized void stop() {
++        Thread t = thread;
++        thread = null;
++        DatagramSocket s = socket;
++        socket = null;
++        if (s != null) s.close();
++        if (t != null) t.interrupt();
++        if (lock != null) { try { lock.release(); } catch (Throwable ignored) { } lock = null; }
++        listener = null;
++    }
++
++    private static volatile String currentCode = "";
++    private static volatile Listener listener;
++    private static final ArrayDeque<String> seen = new ArrayDeque<>();
++
++    private static void loop() {
++        byte[] buf = new byte[2048];
++        while (thread == Thread.currentThread()) {
++            DatagramSocket s = null;
++            try {
++                s = new DatagramSocket(null);
++                s.setReuseAddress(true);
++                s.setBroadcast(true);
++                s.bind(new InetSocketAddress(PORT));
++                socket = s;
++                while (thread == Thread.currentThread()) {
++                    DatagramPacket p = new DatagramPacket(buf, buf.length);
++                    s.receive(p);
++                    handle(s, p);
++                }
++            } catch (Throwable e) {
++                if (s != null) s.close();
++                if (thread != Thread.currentThread()) return;
++                try { Thread.sleep(3000); } catch (InterruptedException ie) { return; }   // la red cambió: reintenta
++            }
++        }
++    }
++
++    private static void handle(DatagramSocket s, DatagramPacket p) {
++        String code = currentCode;
++        if (code.length() == 0) return;
++        String msg = new String(p.getData(), 0, p.getLength(), UTF8);
++        String[] f = msg.split("\n", -1);
++        if (f.length != 9 || !"SOSN".equals(f[0]) || !"1".equals(f[1])) return;
++        String body = msg.substring(0, msg.lastIndexOf('\n'));
++        if (!hmac(code, body).equals(f[8])) return;          // otro código: no es para esta pantalla
++        String nonce = f[7];
++        boolean repeat;
++        synchronized (seen) {
++            repeat = seen.contains(nonce);
++            if (!repeat) { seen.addLast(nonce); while (seen.size() > 64) seen.removeFirst(); }
++        }
++        // responde siempre (también a repeticiones: el celular reintenta si se perdió la respuesta)
++        try {
++            byte[] ok = ("SOSN\n1\nOK\n" + nonce + "\n" + hmac(code, "SOSN\n1\nOK\n" + nonce)).getBytes(UTF8);
++            s.send(new DatagramPacket(ok, ok.length, p.getAddress(), p.getPort()));
++        } catch (Throwable ignored) { }
++        if (repeat || "t".equals(f[2])) return;
++        double lat = num(f[3]), lon = num(f[4]);
++        final Dest d;
++        if ("p".equals(f[2]) && !Double.isNaN(lat) && !Double.isNaN(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
++            d = new Dest("p", lat, lon, f[5].trim(), "");
++        } else if ("q".equals(f[2]) && f[6].trim().length() > 0) {
++            d = new Dest("q", Double.NaN, Double.NaN, "", f[6].trim());
++        } else {
++            return;
++        }
++        ui.post(new Runnable() { public void run() {
++            Listener l = listener;
++            if (l != null) l.onDest(d);
++        }});
++    }
++
++    private static double num(String s) {
++        try { return s == null || s.length() == 0 ? Double.NaN : Double.parseDouble(s); } catch (NumberFormatException e) { return Double.NaN; }
++    }
++
++    static String hmac(String code, String body) {
++        try {
++            Mac mac = Mac.getInstance("HmacSHA256");
++            mac.init(new SecretKeySpec(norm(code).getBytes(UTF8), "HmacSHA256"));
++            byte[] h = mac.doFinal(body.getBytes(UTF8));
++            StringBuilder sb = new StringBuilder(h.length * 2);
++            for (byte x : h) sb.append(String.format(Locale.US, "%02x", x & 0xff));
++            return sb.toString();
++        } catch (Exception e) {
++            return "";
++        }
++    }
++}
+diff --git a/app/src/main/java/com/stradaos/launcher/LiveMapView.java b/app/src/main/java/com/stradaos/launcher/LiveMapView.java
+index ff5afbd..c0bb3ea 100644
+--- a/app/src/main/java/com/stradaos/launcher/LiveMapView.java
++++ b/app/src/main/java/com/stradaos/launcher/LiveMapView.java
+@@ -164,6 +164,12 @@ public class LiveMapView extends View {
+     private long lastTouch;
+     /** Pellizco en curso: escala sobre el zoom entero (entre 0,5 y 2) alrededor del punto entre los dedos. */
+     private float pinch = 1f, pinchX, pinchY;
++    // Giro con dos dedos: el rumbo que queda arriba (grados, 0 = norte). Sigue al rehacer el mapa (estático) y al volver a
++    // seguir al carro con «Norte arriba»; con «Según tu dirección», siguiendo manda el rumbo del carro. El botón de centrar
++    // lo devuelve al norte, y cerca del norte (±10°) se endereza solo al soltar.
++    static float userRot;
++    private boolean twisting;
++    private float twistA0, twistRot0;
+     private float ctlTop, ctlBottom, navTopY = -1, navReserve;
+     /** Lado del botón redondo del navegador: 1 derecha, -1 izquierda, 0 no hay. */
+     private int navSide;
+@@ -427,6 +433,9 @@ public class LiveMapView extends View {
+         deleteOld(new File(c.getCacheDir(), "tiles"));
+         deleteOld(new File(c.getCacheDir(), "tiles_v2"));
+         bright = c.getSharedPreferences("launcher", 0).getInt("map_bright", 1);
++        // el zoom elegido a mano sobrevive a cambios de tema/ajustes (que rehacen el mapa) y al empezar una ruta
++        int kz = c.getSharedPreferences("launcher", 0).getInt("map_zoom_kept", -1);
++        if (kz >= 11 && kz <= 18) { zoom = kz; userZoom = true; }
+         grid.setColor(MapStyle.now() == MapStyle.MIDNIGHT ? 0xFF1C1D20 : MapStyle.now() == MapStyle.CLEAN ? 0xFFE4E4E2 : Main.MAP_LIGHT ? 0xFFD5D9E0 : 0xFF22252C);
+         grid.setStrokeWidth(Math.max(1, s));
+         text.setColor(Main.MAP_LIGHT ? 0x99000000 : 0x99FFFFFF);
+@@ -1091,6 +1100,7 @@ public class LiveMapView extends View {
+     public void cycleZoom() {
+         userZoom = true;
+         zoom = zoom >= 17 ? 14 : zoom + 1;
++        keepZoom(zoom);
+         invalidate();
+     }
+ 
+@@ -1098,6 +1108,12 @@ public class LiveMapView extends View {
+     void zoomBy(int d) {
+         if (exploring) { lastTouch = SystemClock.uptimeMillis(); zoom = Math.max(MINZ, Math.min(maxZoom(), zoom + d)); invalidate(); return; }
+         userZoom = true; zoomTo(Math.max(11, Math.min(18, zoom + d)), true);
++        keepZoom(zoom);
++    }
++
++    /** Recuerda el zoom elegido a mano (-1: vuelve al zoom automático según la velocidad). */
++    private void keepZoom(int z) {
++        try { getContext().getSharedPreferences("launcher", 0).edit().putInt("map_zoom_kept", z).apply(); } catch (Throwable ignored) { }
+     }
+ 
+     /**
+@@ -1108,6 +1124,8 @@ public class LiveMapView extends View {
+         holdLow = false;   // con «Abajo», el carro baja ahora, al volver a seguirlo
+         if (exploring) follow();
+         userZoom = false;
++        keepZoom(-1);   // el botón de centrar vuelve al zoom automático a propósito
++        userRot = 0;    // y al norte arriba (o al rumbo, con «Según tu dirección»)
+         zoomTo(hasFix() ? autoLevel(lastKmh) : 16, true);
+     }
+ 
+@@ -1127,6 +1145,8 @@ public class LiveMapView extends View {
+ 
+     /** Main, al empezar una ruta: como autoZoom(), pero explorando cerca del carro vuelve a él deslizándose. */
+     void backToCar() {
++        // con zoom elegido a mano, empezar una ruta ya no lo cambia: solo vuelve a seguir al carro
++        if (exploring ? savedUserZoom : userZoom) { if (exploring) follow(); return; }
+         if (!exploring || Double.isNaN(dLat)) { autoZoom(); return; }
+         double ox = eX - wx(dLon), oy = eY - wy(dLat);
+         ox -= Math.floor(ox + 0.5);   // por el camino corto (el mundo da la vuelta)
+@@ -1137,7 +1157,7 @@ public class LiveMapView extends View {
+         long now = SystemClock.uptimeMillis();
+         zFrom = zv = z0; zStart = now; lastLv = fadeLv = -1;   // el zoom, desde el que se exploraba
+         backX = ox; backY = oy;
+-        backBr = Float.isNaN(dBr) ? 0 : ((0 - dBr) % 360 + 540) % 360 - 180;   // explorando, norte arriba
++        backBr = Float.isNaN(dBr) ? 0 : ((userRot - dBr) % 360 + 540) % 360 - 180;   // explorando, con el giro de los dedos
+         backCy = getHeight() / 2f;
+         lowY = -1;   // «Abajo»: la altura final ya; el deslizamiento lo lleva backCy
+         backing = true;
+@@ -1221,6 +1241,7 @@ public class LiveMapView extends View {
+         double la = !Double.isNaN(dLat) ? dLat : tLat, lo = !Double.isNaN(dLon) ? dLon : tLon;
+         if (Double.isNaN(la)) return;
+         eX = wx(lo); eY = wy(la);
++        if (headingUp && !Float.isNaN(dBr)) userRot = dBr;   // explorando, el mapa no salta al norte: queda como iba
+         savedZoom = zoom; savedUserZoom = userZoom;
+         exploring = true;
+         lastTouch = SystemClock.uptimeMillis();
+@@ -1235,6 +1256,7 @@ public class LiveMapView extends View {
+         if (!exploring) return;
+         exploring = false;
+         pinch = 1f;
++        if (headingUp) userRot = 0;   // siguiendo «Según tu dirección» manda el rumbo del carro
+         zoom = savedZoom; userZoom = savedUserZoom;
+         zv = zFrom = zoom; lastLv = fadeLv = -1;   // la vista salta al carro: el zoom también, sin deslizarse
+         ui.removeCallbacks(returnCheck);
+@@ -1271,6 +1293,11 @@ public class LiveMapView extends View {
+ 
+     /** Mueve el centro explorado (px de pantalla, en el sentido contrario al dedo). */
+     private void pan(float dx, float dy) {
++        if (userRot != 0) {   // el mapa está girado: el movimiento del dedo, llevado al mapa sin girar
++            double r = Math.toRadians(userRot), cos = Math.cos(r), sin = Math.sin(r);
++            float ux = (float) (dx * cos - dy * sin), uy = (float) (dx * sin + dy * cos);
++            dx = ux; dy = uy;
++        }
+         double k = 256 * s * (double) (1 << zoom) * pinch;
+         eX += dx / k; eY += dy / k;
+         eX -= Math.floor(eX);
+@@ -1284,8 +1311,14 @@ public class LiveMapView extends View {
+         if (nz == zoom) return;
+         float cx = midX(getWidth()), cy = getHeight() / 2f;
+         double k0 = 256 * s * (double) (1 << zoom), k1 = 256 * s * (double) (1 << nz);
+-        double wxp = eX + (px - cx) / k0, wyp = eY + (py - cy) / k0;
+-        eX = wxp - (px - cx) / k1; eY = wyp - (py - cy) / k1;
++        double ox = px - cx, oy = py - cy;
++        if (userRot != 0) {   // mapa girado: el punto bajo los dedos, en el mapa sin girar
++            double r = Math.toRadians(userRot), cos = Math.cos(r), sin = Math.sin(r);
++            double ux = ox * cos - oy * sin, uy = ox * sin + oy * cos;
++            ox = ux; oy = uy;
++        }
++        double wxp = eX + ox / k0, wyp = eY + oy / k0;
++        eX = wxp - ox / k1; eY = wyp - oy / k1;
+         eX -= Math.floor(eX);
+         eY = Math.max(0, Math.min(1, eY));
+         zoom = nz;
+@@ -1380,10 +1413,48 @@ public class LiveMapView extends View {
+         }
+         sgd.onTouchEvent(e);
+         gd.onTouchEvent(e);
++        twist(e, a);
+         if ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) && !sgd.isInProgress()) endPinch();
+         return true;
+     }
+ 
++    /**
++     * Giro con dos dedos. Empieza al girar más de 12° (así un pellizco no gira el mapa sin querer), entra a «Explorar»
++     * como el pellizco y gira alrededor del centro de la vista. Al soltar cerca del norte (±10°) se endereza.
++     */
++    private void twist(MotionEvent e, int a) {
++        if (e.getPointerCount() < 2) {
++            if (twisting && (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL || a == MotionEvent.ACTION_POINTER_UP)) endTwist();
++            return;
++        }
++        float ang = (float) Math.toDegrees(Math.atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0)));
++        if (a == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2) {
++            twisting = false; twistA0 = ang; twistRot0 = userRot;
++            return;
++        }
++        if (a == MotionEvent.ACTION_POINTER_UP) { if (twisting) endTwist(); return; }
++        if (a != MotionEvent.ACTION_MOVE) return;
++        float d = ((ang - twistA0) % 360 + 540) % 360 - 180;
++        if (!twisting) {
++            if (Math.abs(d) < 12f) return;
++            if (!exploring) explore();
++            if (!exploring) return;
++            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
++            twisting = true;
++            twistA0 = ang; twistRot0 = userRot; d = 0;   // sin salto: gira desde aquí
++        }
++        userRot = ((twistRot0 - d) % 360 + 360) % 360;   // los dedos giran a la derecha → el mapa gira a la derecha
++        lastTouch = SystemClock.uptimeMillis();
++        invalidate();
++    }
++
++    private void endTwist() {
++        twisting = false;
++        if (userRot < 10f || userRot > 350f) userRot = 0;
++        lastTouch = SystemClock.uptimeMillis();
++        invalidate();
++    }
++
+     /** Botones de «Explorar» (+, −, centrar), a la derecha y antes del difuminado de Cobalto. */
+     private void drawButtons(Canvas c, float w, float h) {
+         if (!exploring || ownButtons) return;
+@@ -1495,8 +1566,9 @@ public class LiveMapView extends View {
+                 fy = ((1.0 - Math.log(Math.tan(latR) + 1.0 / Math.cos(latR)) / Math.PI) / 2.0 + backY * bk) * n;
+             }
+             float ts = 256 * s * (float) Math.pow(2, zv - lv);   // tamaño de tesela en pantalla
+-            boolean rot = !ex && headingUp && !Float.isNaN(dBr);   // explorando: norte arriba
+-            float mapBr = rot ? dBr + backBr * bk : 0;             // al volver al carro, el giro también se desliza
++            boolean headRot = !ex && headingUp && !Float.isNaN(dBr);
++            boolean rot = headRot || userRot != 0;                 // explorando o con «Norte arriba»: el giro de los dedos
++            float mapBr = headRot ? dBr + backBr * bk : userRot;   // al volver al carro, el giro también se desliza
+             float hb = h - padB;   // Cristal en vertical: el panel tapa la parte de abajo
+             float cx = midX(w), cy = ex ? h / 2f : Nav.active != null ? (rot ? hb * 0.54f : hb * 0.50f) : hb * (padB > 0 ? 0.56f : 0.42f);
+             if (focusOn && !ex) {
+@@ -1634,6 +1706,7 @@ public class LiveMapView extends View {
+                 drawMarker(c, mapX(dLon, fx, cx, ts, n), mapY(dLat, fy, cy, ts, n), false);
+                 markerInMap = false;
+             }
++            if (ex && !Double.isNaN(dLat)) drawMarker(c, mapX(dLon, fx, cx, ts, n), mapY(dLat, fy, cy, ts, n), false);
+             if (rot) c.restore();
+             if (tilted) c.restore();
+             // PR #107 (a prueba): nombres del .map en la pantalla, siempre al derecho
+@@ -1647,11 +1720,11 @@ public class LiveMapView extends View {
+             // arriba, lo lejano se desvanece hacia el fondo del mapa
+             if (tilted && !bd) drawHorizon(c, vL, vT, vR, vB - vT, tv / TILT);
+             if (!ex) {
++                markerBase = mapBr;
+                 if (bk == 0) drawMarker(c, cx, cy, rot);
+                 if (bk == 0 && roadLabel) drawRoadName(c, cx, cy, w, h); else roadR.setEmpty();
+                 if (bk == 0 && crossLabels) drawCrossNames(c, fx, fy, cx, cy, ts, n, mapBr, rot, tilted, vL, vT, vR, vB, w, h, now);
+             }
+-            else if (!Double.isNaN(dLat)) drawMarker(c, mapX(dLon, fx, cx, ts, n), mapY(dLat, fy, cy, ts, n), false);
+             if (ex && pinch != 1f) c.restore();
+             if (bd) drawFade(c, w, h);
+             String attr = anyFile ? I18n.t("© colaboradores de OpenStreetMap") + " · mapsforge"
+@@ -2155,6 +2228,8 @@ public class LiveMapView extends View {
+         c.restore();
+     }
+ 
++    private float markerBase;   // giro del mapa con la flecha en el centro (la flecha apunta al rumbo menos ese giro)
++
+     private void drawMarker(Canvas c, float x, float y, boolean rotated) {
+         halo.setColor((Main.RED & 0x00FFFFFF) | 0x40000000);
+         c.save();
+@@ -2163,7 +2238,7 @@ public class LiveMapView extends View {
+         float k = viewTilt && !markerInMap ? (float) Math.cos(Math.toRadians(tiltV)) : 1f;
+         if (k < 0.999f) c.scale(1f, Math.max(0.5f, k), x, y);
+         c.drawCircle(x, y, 22 * s, halo);
+-        c.rotate(rotated || Float.isNaN(dBr) ? 0 : dBr, x, y);
++        c.rotate(Float.isNaN(dBr) ? 0 : rotated ? dBr - markerBase : dBr, x, y);
+         tri.reset();
+         tri.moveTo(x, y - 14 * s);
+         tri.lineTo(x + 10 * s, y + 11 * s);
+diff --git a/app/src/main/java/com/stradaos/launcher/Main.java b/app/src/main/java/com/stradaos/launcher/Main.java
+index ae39578..d6e77a6 100644
+--- a/app/src/main/java/com/stradaos/launcher/Main.java
++++ b/app/src/main/java/com/stradaos/launcher/Main.java
+@@ -485,6 +485,7 @@ public class Main extends Activity {
+ 
+     @Override
+     protected void onDestroy() {
++        try { CarInbox.stop(); } catch (Throwable ignored) { }
+         if (winSeen != null) winSeen.stop();
+         try { stopGps(); } catch (Throwable ignored) { }   // 2.47.2: onPause ya no lo apaga al instante
+         if (Canal.PLAY) Pay.end();
+@@ -556,6 +557,7 @@ public class Main extends Activity {
+         hideIdle();
+         idleReset();
+         syncLink();
++        syncInbox();
+         if (pendingPhoneOpen) {
+             pendingPhoneOpen = false;
+             LinkServer srv = LinkServer.get();
+@@ -4374,6 +4376,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         // deslizar sobre la tarjeta: ← siguiente canción, → anterior (como pasar páginas)
+         card.setOnTouchListener(new View.OnTouchListener() {
+@@ -5060,6 +5063,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         card.setOnTouchListener(new View.OnTouchListener() {
+             float x0, y0;
+@@ -5671,6 +5675,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         card.setOnTouchListener(new View.OnTouchListener() {
+             float x0t, y0t;
+@@ -6332,6 +6337,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         yy += ctlH + g;
+         // línea de tiempo con el minuto actual y la duración
+@@ -8183,6 +8189,7 @@ public class Main extends Activity {
+         next.setContentDescription(I18n.t("Siguiente"));
+         prev.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT));
+         float th = 30 * Math.max(1, FONT), ah = 26 * Math.max(1, FONT);
+         if (vertical) {
+@@ -9074,6 +9081,7 @@ public class Main extends Activity {
+         play.addView(playIc, plp);
+         prev.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT));
+         if (horiz) {
+             float bw = Math.min(w * 0.62f, w - 40), cy = hh / 2, big = 50;
+@@ -10045,6 +10053,7 @@ public class Main extends Activity {
+                 play.addView(playIc, plp);
+                 place(card, play, cx - 26, ctlY - 4, 52, 52);
+                 play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++                play.setOnLongClickListener(sourceSwitch);
+             } else if (k == 1 || k == 3) {
+                 FrameLayout b = faroIconBtn(k == 1 ? Faro.I_PREV : Faro.I_NEXT, 44, 22, 0);
+                 place(card, b, cx - 22, ctlY, 44, 44);
+@@ -10640,6 +10649,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         card.setOnTouchListener(new View.OnTouchListener() {
+             float x0t, y0t;
+@@ -11001,6 +11011,7 @@ public class Main extends Activity {
+         final View.OnClickListener goPrev = mediaClick(KeyEvent.KEYCODE_MEDIA_PREVIOUS), goNext = mediaClick(KeyEvent.KEYCODE_MEDIA_NEXT);
+         prev.setOnClickListener(goPrev);
+         play.setOnClickListener(mediaClick(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
++        play.setOnLongClickListener(sourceSwitch);
+         next.setOnClickListener(goNext);
+         // deslizar sobre la tarjeta: ← siguiente canción, → anterior (igual que el reproductor de siempre)
+         card.setOnTouchListener(new View.OnTouchListener() {
+@@ -13333,6 +13344,10 @@ public class Main extends Activity {
+                 // 2.49 r3 (#127): música USB de las FYT (com.syu.music): sus propios comandos
+                 if (!done && "unit".equals(curOrigin) && NowPlaying.fytMusicAt > 0
+                         && SystemClock.elapsedRealtime() - NowPlaying.fytMusicAt < 60000) done = fytMusicCommand(which);
++                // Microntek MTCB/MTCC: con el celular conectado (audio A2DP) y sin música del equipo, los botones van al
++                // módulo Bluetooth por los avisos del widget de fábrica (no atiende las teclas multimedia de Android)
++                if (!done && Mtc.audioConnected() && !"unit".equals(curOrigin) && !"ms".equals(curOrigin))
++                    done = Mtc.command(Main.this, which);
+                 if (!done && which == 0) done = startMusicApp();
+                 if (!done && !sendBtCommand(code)) sendMediaKey(code);
+                 h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);
+@@ -13450,7 +13465,77 @@ public class Main extends Activity {
+ 
+     // ───────────────────────── pista en reproducción ─────────────────────────
+ 
++    /**
++     * Microntek: dejar presionado ▶ cambia la fuente entre el Bluetooth del celular y la app de música elegida.
++     * Al Bluetooth: pausa la app, devuelve el canal de audio (net.easyconn.a2dp.acquire) y muestra la tarjeta.
++     * A la app: suelta el canal del Bluetooth (net.easyconn.a2dp.release) y le pide reproducir a la app.
++     * Sin celular conectado no hace nada (devuelve false y el toque sigue siendo normal).
++     */
++    private final View.OnLongClickListener sourceSwitch = new View.OnLongClickListener() {
++        public boolean onLongClick(View v) {
++            if (!Mtc.audioConnected()) return false;
++            if ("bt".equals(curOrigin)) {
++                boolean hasApp = (mediaWatcher != null && mediaWatcher.hasSession())
++                        || prefs.getString("music_app", null) != null || firstInstalled(MUSIC_PKGS) != null;
++                if (!hasApp) { toast("Elige tu app de música en Ajustes → Música"); return true; }
++                // 1) pausa el celular: com.microntek.widget.btpause solo manda la pausa si el módulo cree que suena
++                Mtc.pause(Main.this);
++                // 2) medio segundo después suelta el canal del Bluetooth y arranca la app de música
++                h.postDelayed(new Runnable() { public void run() {
++                    try { sendBroadcast(new Intent("net.easyconn.a2dp.release")); } catch (Throwable ignored) { }
++                    boolean ok = false;
++                    try { ok = mediaWatcher != null && mediaWatcher.hasSession() && mediaWatcher.play(); } catch (Throwable ignored) { }
++                    if (!ok) playMusicApp();
++                }}, 500);
++                Toast.makeText(Main.this, "♫ " + I18n.t("App de música"), Toast.LENGTH_SHORT).show();
++            } else {
++                // 1) pausa la app de música; 2) devuelve el canal al Bluetooth y le pide al celular seguir sonando
++                try { if (mediaWatcher != null) mediaWatcher.pause(); } catch (Throwable ignored) { }
++                h.postDelayed(new Runnable() { public void run() {
++                    try { sendBroadcast(new Intent("net.easyconn.a2dp.acquire")); } catch (Throwable ignored) { }
++                    Mtc.play(Main.this);
++                    if (nowPlaying != null) nowPlaying.mtcCard();
++                }}, 500);
++                Toast.makeText(Main.this, "ᛒ " + I18n.t("Audio Bluetooth"), Toast.LENGTH_SHORT).show();
++            }
++            h.postDelayed(new Runnable() { public void run() { updatePlayIcon(); } }, 600);
++            return true;
++        }
++    };
++
++    /** Le pide reproducir a la app de música elegida (o la primera instalada) y la abre si en 2,5 s no suena. */
++    private boolean playMusicApp() {
++        String saved = prefs.getString("music_app", null);
++        ComponentName cn = saved != null ? ComponentName.unflattenFromString(saved) : null;
++        final String pkg = cn != null ? cn.getPackageName() : firstInstalled(MUSIC_PKGS);
++        if (pkg == null) return false;
++        long t = SystemClock.uptimeMillis();
++        for (int a : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
++            Intent i = new Intent(Intent.ACTION_MEDIA_BUTTON);
++            i.setPackage(pkg);
++            i.putExtra(Intent.EXTRA_KEY_EVENT, new KeyEvent(t, t, a, KeyEvent.KEYCODE_MEDIA_PLAY, 0));
++            try { sendBroadcast(i); } catch (Throwable ignored) { }
++        }
++        final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
++        h.postDelayed(new Runnable() { public void run() {
++            if (am.isMusicActive()) return;
++            if (!launchSaved("music_app")) launchPkg(pkg);
++        }}, 2500);
++        return true;
++    }
++
++    /** Microntek: unos segundos después de pausar la app de música, el reproductor vuelve a la tarjeta Bluetooth. */
++    private final Runnable mtcBack = new Runnable() { public void run() {
++        if (nowPlaying != null && Mtc.audioConnected()) nowPlaying.mtcCard();
++    }};
++
+     private void showTrack(NowPlaying.Track t) {
++        if (Mtc.present && !"bt".equals(t.origin)) {
++            // una app en pausa (o detenida) no le quita la tarjeta al Bluetooth conectado; solo entra si suena
++            if (!Boolean.TRUE.equals(t.playing) && "bt".equals(curOrigin) && Mtc.audioConnected()) return;
++            h.removeCallbacks(mtcBack);
++            if ((t.clear || Boolean.FALSE.equals(t.playing)) && Mtc.audioConnected()) h.postDelayed(mtcBack, 3000);
++        }
+         long now = SystemClock.elapsedRealtime();
+         if ("bt".equals(t.origin) && t.positionMs >= 0) { btPosMs = t.positionMs; btPosAt = now; }
+         // Pantalla HCN con una canción local sonando (issue #5): el celular conectado por Bluetooth manda su canción
+@@ -16528,6 +16613,18 @@ public class Main extends Activity {
+         }
+         row(ph, "Descargar StradaOS Link", "La app gratis para el celular (Android 5 o más nuevo)", null,
+             new Runnable() { public void run() { linkDialog("StradaOS Link", I18n.t("Instala StradaOS Link en tu celular Android para ver su pantalla aquí."), PhonePanel.DOWNLOAD_URL); } });
++        // Enviar al carro: destinos desde la app «Send to car» del celular
++        LinearLayout sc = section(body, "Enviar al carro");
++        toggle(sc, "Recibir destinos del celular", "Comparte un lugar de Google Maps con la app «Send to car» y aparece un botón para navegar", inboxOn(), new IntCb() { public void on(int i) {
++            prefs.edit().putBoolean("inbox_on", i == 1).apply(); syncInbox(); showSettings(C_CONN);
++        }});
++        if (inboxOn()) {
++            row(sc, "Código de emparejamiento", "Escríbelo una vez en la app del celular · toca para cambiarlo", inboxCode(),
++                new Runnable() { public void run() {
++                    prefs.edit().putString("inbox_code", CarInbox.newCode()).apply(); syncInbox(); showSettings(C_CONN);
++                }});
++            row(sc, "Cómo se usa", "Celular y pantalla en el mismo Wi-Fi (p. ej. el punto de acceso del celular). Toca el botón para navegar; déjalo presionado para descartarlo", null, null);
++        }
+         LinearLayout hl = section(body, "Ayuda");
+         row(hl, "El celular dice «Ninguna aplic. funciona…»", "Cómo evitar que EasyConnection tome el USB", null,
+             new Runnable() { public void run() { usbHelp(); } });
+@@ -19583,6 +19680,139 @@ public class Main extends Activity {
+         if (open) openDrawer();
+     }
+ 
++    // ───────────────────────── Enviar al carro (app «Send to car» del celular) ─────────────────────────
++    // El celular manda un destino por el Wi-Fi local (CarInbox). Aparece un botón flotante redondo, solo con el ícono de
++    // navegar, encima del inicio; al tocarlo abre Organic Maps con la ruta en carro desde la posición actual. Dejarlo
++    // presionado lo descarta. Se va solo a los 30 minutos. Funciona con cualquier tema (va encima de todo el contenido).
++    private CarInbox.Dest inboxDest;
++    private long inboxAt;
++    private ImageView navFab;
++    private static final long INBOX_TTL = 30 * 60 * 1000L;
++
++    private boolean inboxOn() { return prefs.getBoolean("inbox_on", false); }
++
++    private String inboxCode() {
++        String c = prefs.getString("inbox_code", "");
++        if (c == null || c.length() == 0) { c = CarInbox.newCode(); prefs.edit().putString("inbox_code", c).apply(); }
++        return c;
++    }
++
++    /** Enciende o apaga el receptor según el ajuste. Sigue escuchando con StradaOS detrás (p. ej. con Organic Maps abierto). */
++    private void syncInbox() {
++        if (!inboxOn()) { CarInbox.stop(); clearInbox(); return; }
++        CarInbox.start(this, inboxCode(), new CarInbox.Listener() { public void onDest(CarInbox.Dest d) {
++            inboxDest = d;
++            inboxAt = SystemClock.elapsedRealtime();
++            Toast.makeText(Main.this, I18n.t("Destino recibido del celular"), Toast.LENGTH_SHORT).show();
++            showNavFab();
++        }});
++        showNavFab();
++    }
++
++    private void clearInbox() {
++        inboxDest = null;
++        h.removeCallbacks(navFabTick);
++        if (navFab != null && navFab.getParent() instanceof ViewGroup) ((ViewGroup) navFab.getParent()).removeView(navFab);
++    }
++
++    /** Revisa cada 2 s: vence a los 30 min y vuelve a poner el botón si un cambio de tema rehízo la pantalla. */
++    private final Runnable navFabTick = new Runnable() { public void run() { showNavFab(); } };
++
++    private void showNavFab() {
++        h.removeCallbacks(navFabTick);
++        if (inboxDest == null) return;
++        if (SystemClock.elapsedRealtime() - inboxAt > INBOX_TTL) { clearInbox(); return; }
++        if (navFab == null) {
++            float d = getResources().getDisplayMetrics().density;
++            int size = Math.round(68 * d);
++            navFab = new ImageView(this);
++            GradientDrawable bg = new GradientDrawable();
++            bg.setShape(GradientDrawable.OVAL);
++            bg.setColor(0xFFD8323C);
++            bg.setStroke(Math.round(3 * d), 0xFFFFFFFF);
++            navFab.setBackground(bg);
++            navFab.setImageBitmap(navIcon(Math.round(34 * d)));
++            navFab.setScaleType(ImageView.ScaleType.CENTER);
++            navFab.setContentDescription(I18n.t("Navegar al destino del celular"));
++            if (SDK >= 21) navFab.setElevation(8 * d);
++            navFab.setClickable(true);
++            navFab.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { openInboxDest(); } });
++            navFab.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View v) {
++                clearInbox();
++                Toast.makeText(Main.this, I18n.t("Destino descartado"), Toast.LENGTH_SHORT).show();
++                return true;
++            }});
++            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.START | Gravity.CENTER_VERTICAL);
++            lp.leftMargin = Math.round(28 * d);
++            navFab.setLayoutParams(lp);
++        }
++        if (navFab.getParent() == null) {
++            try { addContentView(navFab, navFab.getLayoutParams()); } catch (Throwable ignored) { }
++        }
++        navFab.bringToFront();
++        h.postDelayed(navFabTick, 2000);
++    }
++
++    /** Flecha de navegar blanca (sin texto, a pedido). */
++    private static Bitmap navIcon(int s) {
++        Bitmap bm = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
++        android.graphics.Canvas c = new android.graphics.Canvas(bm);
++        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
++        p.setColor(0xFFFFFFFF);
++        android.graphics.Path a = new android.graphics.Path();
++        a.moveTo(s * 0.50f, s * 0.06f);
++        a.lineTo(s * 0.90f, s * 0.94f);
++        a.lineTo(s * 0.50f, s * 0.74f);
++        a.lineTo(s * 0.10f, s * 0.94f);
++        a.close();
++        c.drawPath(a, p);
++        return bm;
++    }
++
++    /** Abre Organic Maps: ruta en carro desde donde está el carro; sin GPS, muestra el punto. «Buscar en el carro»: su búsqueda. */
++    private void openInboxDest() {
++        CarInbox.Dest d = inboxDest;
++        if (d == null) return;
++        double cLat = wLat, cLon = wLon;
++        if (Double.isNaN(cLat)) { Location sv = savedLoc(); if (sv != null) { cLat = sv.getLatitude(); cLon = sv.getLongitude(); } }
++        boolean here = !Double.isNaN(cLat) && !Double.isNaN(cLon);
++        String name = d.name.length() > 0 ? d.name : I18n.t("Destino");
++        String om, geo;
++        if ("q".equals(d.kind)) {
++            om = "om://search?" + (here ? String.format(Locale.US, "cll=%.6f,%.6f&", cLat, cLon) : "") + "query=" + Uri.encode(d.query);
++            geo = "geo:0,0?q=" + Uri.encode(d.query);
++        } else if (here) {
++            om = String.format(Locale.US, "om://route?sll=%.6f,%.6f&saddr=%s&dll=%.6f,%.6f&daddr=%s&type=vehicle",
++                    cLat, cLon, Uri.encode(I18n.t("Mi ubicación")), d.lat, d.lon, Uri.encode(name));
++            geo = String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", d.lat, d.lon, d.lat, d.lon, Uri.encode(name));
++        } else {
++            om = String.format(Locale.US, "om://map?v=1&ll=%.6f,%.6f&n=%s", d.lat, d.lon, Uri.encode(name));
++            geo = String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", d.lat, d.lon, d.lat, d.lon, Uri.encode(name));
++        }
++        boolean opened = false;
++        for (String pkg : new String[]{"app.organicmaps", "app.organicmaps.web", "app.omaps"}) {
++            try {
++                getPackageManager().getPackageInfo(pkg, 0);
++                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(om));
++                i.setPackage(pkg);
++                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                startActivity(i);
++                opened = true;
++                break;
++            } catch (Throwable ignored) { }
++        }
++        if (!opened) {   // sin Organic Maps: cualquier app de mapas
++            try {
++                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(geo));
++                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                startActivity(i);
++                opened = true;
++            } catch (Throwable ignored) { }
++        }
++        if (opened) clearInbox();
++        else toast("No hay una app de mapas para abrir el destino");
++    }
++
+     // ───────────────────────── Pantalla del celular (2.44, StradaOS Link) ─────────────────────────
+     // El receptor (LinkServer) corre solo con el ajuste encendido. El panel (PhonePanel) va encima de cualquier tema,
+     // del lado contrario al del vehículo, con su pestaña en el borde.
+diff --git a/app/src/main/java/com/stradaos/launcher/MediaWatcher.java b/app/src/main/java/com/stradaos/launcher/MediaWatcher.java
+index b08541d..7f3d88b 100644
+--- a/app/src/main/java/com/stradaos/launcher/MediaWatcher.java
++++ b/app/src/main/java/com/stradaos/launcher/MediaWatcher.java
+@@ -190,6 +190,19 @@ public class MediaWatcher {
+         listener.onTrack(t);
+     }
+ 
++    /** Pausa / reproduce la app con sesión (cambio de fuente Bluetooth ⇄ app en las Microntek). */
++    public boolean pause() {
++        MediaController c = current;
++        if (c == null) return false;
++        try { c.getTransportControls().pause(); return true; } catch (Throwable e) { return false; }
++    }
++
++    public boolean play() {
++        MediaController c = current;
++        if (c == null) return false;
++        try { c.getTransportControls().play(); return true; } catch (Throwable e) { return false; }
++    }
++
+     /** Controles: 1 siguiente, -1 anterior, 0 play/pausa. Devuelve false si no hay sesión. */
+     public boolean command(int which) {
+         MediaController c = current;
+diff --git a/app/src/main/java/com/stradaos/launcher/Mtc.java b/app/src/main/java/com/stradaos/launcher/Mtc.java
+new file mode 100644
+index 0000000..1949853
+--- /dev/null
++++ b/app/src/main/java/com/stradaos/launcher/Mtc.java
+@@ -0,0 +1,175 @@
++package com.stradaos.launcher;
++
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.ServiceConnection;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.LinearGradient;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RectF;
++import android.graphics.Shader;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Parcel;
++
++/**
++ * Pantallas Microntek MTCB/MTCC (android.microntek.mtcser + com.microntek.bluetooth).
++ *
++ * En los módulos Bluetooth «genéricos» de estas radios el servicio no lee la canción del celular
++ * (BTServiceInf no tiene título ni artista, y la app de fábrica solo muestra botones). Lo único que
++ * se sabe es si el celular está conectado (connect_state) y si el audio A2DP está conectado
++ * (connect_avstate), por el aviso com.microntek.bt.report y por el servicio BTSerialService.
++ * Con eso StradaOS muestra una tarjeta estándar «Audio Bluetooth» con el nombre del celular.
++ */
++final class Mtc {
++    static final String PKG = "android.microntek.mtcser";
++    static final String SERVICE = "android.microntek.mtcser.BTSerialService";
++    static final String REPORT = "com.microntek.bt.report";
++    private static final String DESCRIPTOR = "android.microntek.mtcser.BTServiceInf";
++    private static final int T_GET_BT_STATE = 2, T_GET_AV_STATE = 3, T_GET_NOW_DEV_NAME = 8;
++
++    interface Listener { void onMtc(int btState, int avState, String devName); }
++
++    private static Context ctx;
++    private static Listener listener;
++    private static boolean bound;
++    private static final Handler ui = new Handler(Looper.getMainLooper());
++
++    private Mtc() { }
++
++    /** ¿Es una pantalla Microntek con su servicio Bluetooth? */
++    static boolean check(Context c) {
++        try { c.getPackageManager().getPackageInfo(PKG, 0); present = true; }
++        catch (Throwable e) { present = false; }
++        return present;
++    }
++
++    /** Se conecta al servicio de fábrica para leer el estado al arrancar (los avisos solo llegan al cambiar). */
++    static void start(Context c, Listener l) {
++        ctx = c.getApplicationContext();
++        listener = l;
++        if (bound) return;
++        try {
++            Intent i = new Intent();
++            i.setComponent(new ComponentName(PKG, SERVICE));
++            bound = ctx.bindService(i, conn, Context.BIND_AUTO_CREATE);
++        } catch (Throwable ignored) { bound = false; }
++    }
++
++    static void stop() {
++        if (bound && ctx != null) { try { ctx.unbindService(conn); } catch (Throwable ignored) { } }
++        bound = false;
++        listener = null;
++    }
++
++    private static final ServiceConnection conn = new ServiceConnection() {
++        public void onServiceConnected(ComponentName n, final IBinder b) {
++            new Thread(new Runnable() { public void run() {
++                final int bt = readByte(b, T_GET_BT_STATE);
++                final int av = readByte(b, T_GET_AV_STATE);
++                final String name = readString(b, T_GET_NOW_DEV_NAME);
++                ui.post(new Runnable() { public void run() {
++                    Listener l = listener;
++                    if (l != null && bt >= 0) l.onMtc(bt, av, name);
++                }});
++            }}, "StradaMtc").start();
++        }
++        public void onServiceDisconnected(ComponentName n) { }
++    };
++
++    private static int readByte(IBinder b, int code) {
++        Parcel d = Parcel.obtain(), r = Parcel.obtain();
++        try {
++            d.writeInterfaceToken(DESCRIPTOR);
++            b.transact(code, d, r, 0);
++            r.readException();
++            return r.readByte();
++        } catch (Throwable e) { return -1; }
++        finally { r.recycle(); d.recycle(); }
++    }
++
++    private static String readString(IBinder b, int code) {
++        Parcel d = Parcel.obtain(), r = Parcel.obtain();
++        try {
++            d.writeInterfaceToken(DESCRIPTOR);
++            b.transact(code, d, r, 0);
++            r.readException();
++            String s = r.readString();
++            return s == null || s.trim().length() == 0 ? null : s.trim();
++        } catch (Throwable e) { return null; }
++        finally { r.recycle(); d.recycle(); }
++    }
++
++    /** Último estado conocido (aviso o servicio): celular conectado y audio A2DP conectado. */
++    static volatile int btState = -1, avState = -1;
++    static volatile boolean present;
++
++    static boolean audioConnected() { return present && btState > 0 && avState > 0; }
++
++    /**
++     * Play/pausa (0), siguiente (1) o anterior (-1) al módulo Bluetooth. Son los avisos del widget del launcher de
++     * fábrica: BTSerialService los escucha (receptor d) y los manda al módulo; no atiende las teclas multimedia de Android.
++     * Ojo: «siguiente» es com.microntek.widget.next (sin «bt»), así está en el servicio.
++     */
++    static boolean command(Context c, int which) {
++        if (!present) return false;
++        String a = which > 0 ? "com.microntek.widget.next"
++                : which < 0 ? "com.microntek.widget.btprev" : "com.microntek.widget.btplaypause";
++        try {
++            // Devuelve el canal de audio al Bluetooth (si otra app de música lo tomó): BTSerialService atiende
++            // net.easyconn.a2dp.acquire con av_channel_enter=gsm_bt, lo mismo que hace al reconectar el celular.
++            c.sendBroadcast(new Intent("net.easyconn.a2dp.acquire"));
++            c.sendBroadcast(new Intent(a));
++            return true;
++        } catch (Throwable e) { return false; }
++    }
++
++    /**
++     * Pausa / reproduce explícitos (no alternan): BTSerialService los atiende con su propio estado de reproducción, así
++     * que pausar con la música ya en pausa (o reproducir sonando) no hace nada.
++     */
++    static void pause(Context c) { send(c, "com.microntek.widget.btpause"); }
++
++    static void play(Context c) { send(c, "com.microntek.widget.btplay"); }
++
++    private static void send(Context c, String action) {
++        if (!present) return;
++        try { c.sendBroadcast(new Intent(action)); } catch (Throwable ignored) { }
++    }
++
++    /** Número del aviso (puede venir como int o byte). */
++    static int intOf(Object o) {
++        return o instanceof Number ? ((Number) o).intValue() : -1;
++    }
++
++    private static Bitmap art;
++
++    /** Carátula estándar: degradado con una nota musical. */
++    static synchronized Bitmap art() {
++        if (art != null) return art;
++        int s = 256;
++        Bitmap bm = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
++        Canvas c = new Canvas(bm);
++        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
++        p.setShader(new LinearGradient(0, 0, s, s, 0xFF2B5876, 0xFF4E4376, Shader.TileMode.CLAMP));
++        c.drawRoundRect(new RectF(0, 0, s, s), 28, 28, p);
++        p.setShader(null);
++        p.setColor(0x26FFFFFF);
++        c.drawCircle(s * 0.5f, s * 0.5f, s * 0.36f, p);
++        p.setColor(0xF2FFFFFF);
++        // dos notas unidas (♫)
++        c.drawOval(new RectF(70, 160, 118, 196), p);
++        c.drawOval(new RectF(150, 142, 198, 178), p);
++        c.drawRect(108, 78, 118, 180, p);
++        c.drawRect(188, 60, 198, 162, p);
++        Path beam = new Path();
++        beam.moveTo(108, 78); beam.lineTo(198, 60); beam.lineTo(198, 84); beam.lineTo(108, 102); beam.close();
++        c.drawPath(beam, p);
++        art = bm;
++        return art;
++    }
++}
+diff --git a/app/src/main/java/com/stradaos/launcher/NowPlaying.java b/app/src/main/java/com/stradaos/launcher/NowPlaying.java
+index 19e5fb5..fc1c753 100644
+--- a/app/src/main/java/com/stradaos/launcher/NowPlaying.java
++++ b/app/src/main/java/com/stradaos/launcher/NowPlaying.java
+@@ -110,6 +110,49 @@ public class NowPlaying {
+         // 2.49 (#128, #127): pantallas FYT (com.syu.bt): la canción del Bluetooth por com.syu.ms (ver FytBt)
+         active = this;
+         if (FytBt.check(ctx)) FytBt.start(ctx, new FytBt.Listener() { public void onFytBt() { handleFytBt(); } });
++        // Microntek MTCB/MTCC: el módulo no da la canción; se muestra una tarjeta estándar (ver Mtc)
++        if (Mtc.check(ctx)) Mtc.start(ctx, new Mtc.Listener() { public void onMtc(int bt, int av, String name) { handleMtc(bt, av, name); } });
++    }
++
++    // ── pantallas Microntek (android.microntek.mtcser) ──
++    private boolean mtcShown;
++    private String mtcName;
++
++    /** Vuelve a mostrar la tarjeta Bluetooth (p. ej. unos segundos después de pausar la app de música); la llama Main. */
++    void mtcCard() {
++        if (Mtc.audioConnected()) showMtcCard();
++    }
++
++    private void showMtcCard() {
++        Track t = new Track();
++        t.origin = "bt";
++        t.source = "Bluetooth";
++        t.title = I18n.t("Audio Bluetooth");
++        t.artist = mtcName != null ? mtcName : I18n.t("Desde tu celular");
++        t.art = Mtc.art();
++        t.artSet = true;
++        mtcShown = true;
++        emit(t);
++    }
++
++    /** Celular conectado con audio A2DP → tarjeta «Audio Bluetooth» con el nombre del celular y carátula estándar. */
++    private void handleMtc(int bt, int av, String name) {
++        if (name != null) mtcName = name;
++        Mtc.btState = bt;
++        Mtc.avState = av;
++        boolean on = bt > 0 && av > 0;
++        if (on) {
++            if (!mtcShown && (btTitle != null || btArtist != null)) return;   // ya hay canción real del Bluetooth
++            showMtcCard();
++        } else if (mtcShown) {
++            mtcShown = false;
++            Track t = new Track();
++            t.origin = "bt";
++            t.source = "Bluetooth";
++            t.clear = true;
++            t.playing = false;
++            emit(t);
++        }
+     }
+ 
+     /** 2.49: el NowPlaying que está escuchando (para FytMusicService). */
+@@ -186,6 +229,7 @@ public class NowPlaying {
+     public void stop() {
+         if (active == this) active = null;
+         FytBt.stop();
++        Mtc.stop();
+         ui.removeCallbacks(twAsk);
+         ui.removeCallbacks(twPause);
+         if (registered) { try { ctx.unregisterReceiver(receiver); } catch (Throwable ignored) { } registered = false; }
+@@ -275,6 +319,10 @@ public class NowPlaying {
+     /** Avisos propios de la pantalla (Bluetooth Autochips y widget multimedia Clinkway). */
+     private boolean handleVendor(String a, Bundle x) {
+         if (Tw.SEND_ID3.equals(a)) return handleTw(x);
++        if (Mtc.REPORT.equals(a) && x != null && x.containsKey("connect_state")) {
++            handleMtc(Mtc.intOf(x.get("connect_state")), Mtc.intOf(x.get("connect_avstate")), null);
++            return true;
++        }
+         if (Tw.BT_CONNECTED.equals(a)) {
+             ui.postDelayed(new Runnable() { public void run() { Tw.ask(ctx); } }, 1500);
+             return true;
