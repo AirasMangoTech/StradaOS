@@ -1,0 +1,9 @@
+2026-12-21 17:15:49 · v2.53.0-prueba · Android 4.4.2 (API 19) · unknown Android SDK built for x86
+Prueba de temas: java.net.ConnectException: failed to connect to raw.githubusercontent.com/2606:50c0:8001::154 (port 443) after 10000ms: isConnected failed: ENETUNREACH (Network is unreachable)
+
+2026-12-21 17:20:05 · v2.53.0-prueba · Android 4.4.2 (API 19) · unknown Android SDK built for x86
+PRUEBA verificar-apk: propio=true otro=false
+
+2026-12-21 17:21:36 · v2.53.0-prueba · Android 4.4.2 (API 19) · unknown Android SDK built for x86
+PRUEBA odo-sim: ok=true sumo=7.4492188 esperado=7.450246
+

@@ -1,0 +1,10 @@
+2026-12-21 17:16:02 · v2.53.0-prueba · Android 4.1.2 (API 16) · unknown Android SDK built for x86
+Prueba de temas: javax.net.ssl.SSLHandshakeException: javax.net.ssl.SSLProtocolException: SSL handshake aborted: ssl=0xb9248708: Failure in SSL library, usually a protocol error
+error:14077102:SSL routines:SSL23_GET_SERVER_HELLO:unsupported protocol (external/openssl/ssl/s23_clnt.c:714 0x88197925:0x00000000)
+
+2026-12-21 17:21:15 · v2.53.0-prueba · Android 4.1.2 (API 16) · unknown Android SDK built for x86
+PRUEBA verificar-apk: propio=true otro=false
+
+2026-12-21 17:23:07 · v2.53.0-prueba · Android 4.1.2 (API 16) · unknown Android SDK built for x86
+PRUEBA odo-sim: ok=true sumo=7.4492188 esperado=7.450246
+
